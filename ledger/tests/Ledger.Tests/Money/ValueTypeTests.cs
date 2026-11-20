@@ -165,6 +165,7 @@ public class ValueTypeTests
         Assert.Equal(9999, BasisPoints.Parse("9999").Units);
         Assert.Throws<ArgumentOutOfRangeException>(() => BasisPoints.Parse("10000"));
         Assert.Throws<FormatException>(() => BasisPoints.Parse("1.0"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BasisPoints.Parse("99999999999"));
     }
 
     [Fact]

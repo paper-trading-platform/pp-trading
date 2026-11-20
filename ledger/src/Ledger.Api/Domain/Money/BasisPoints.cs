@@ -16,7 +16,14 @@ public readonly record struct BasisPoints : IComparable<BasisPoints>
 
     public static BasisPoints FromUnits(int units) => new(units);
 
-    public static BasisPoints Parse(string text) => new(checked((int)ScaledText.Parse(text, 0, allowNegative: true)));
+    public static BasisPoints Parse(string text)
+    {
+        var units = ScaledText.Parse(text, 0, allowNegative: true);
+        // Out of range is out of range, however large (not an OverflowException for a huge number).
+        ArgumentOutOfRangeException.ThrowIfNegative(units);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(units, Max);
+        return new((int)units);
+    }
 
     public int CompareTo(BasisPoints other) => Units.CompareTo(other.Units);
 

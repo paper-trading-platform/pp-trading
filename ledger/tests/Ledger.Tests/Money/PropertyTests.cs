@@ -8,8 +8,8 @@ namespace Ledger.Tests.Money;
 // Each property is compared with a naive BigInteger reference, not with the code under test.
 public class PropertyTests
 {
-    private static readonly Gen<long> Prices = Gen.Long[1, 100_000_000_000_000_000L]; // up to 1e9 USD
-    private static readonly Gen<long> Quantities = Gen.Long[0, 1_000_000_000_000L]; // up to 1e4 units, so the notional fits a long
+    private static readonly Gen<long> Prices = Gen.Long[1, 900_000_000_000_000_000L / 100]; // up to 9e7 USD
+    private static readonly Gen<long> Quantities = Gen.Long[0, 100_000_000_000L]; // price x quantity / 1e10 stays below long.MaxValue
     private static readonly Gen<int> Bps = Gen.Int[0, 9999];
     private static readonly Gen<long> Cash = Gen.Long[-4_000_000_000_000_000_000L, 4_000_000_000_000_000_000L];
 

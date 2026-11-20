@@ -49,4 +49,28 @@ public class PricingExampleTests
         Assert.Equal(M.Zero, Pricing.Notional(Price.FromUnits(5), Quantity.Zero, Side.Buy));
         Assert.Equal(M.Zero, Pricing.Notional(Price.FromUnits(5), Quantity.Zero, Side.Sell));
     }
+
+    [Fact]
+    public void Notional_AtTheLongBoundary()
+    {
+        // price 92233720368547758 x quantity 1e10 / 1e10 = price units: exactly fits when price <= long.MaxValue.
+        var max = Price.FromUnits(long.MaxValue);
+        Assert.Equal(long.MaxValue, Pricing.Notional(max, Quantity.FromUnits(10_000_000_000L), Side.Buy).Units);
+        // one more unit of quantity pushes the exact value above long.MaxValue
+        Assert.Throws<OverflowException>(() => Pricing.Notional(max, Quantity.FromUnits(10_000_000_001L), Side.Buy));
+    }
+
+    [Fact]
+    public void Slippage_ThatDoesNotFitALongThrowsInsteadOfWrapping() =>
+        Assert.Throws<OverflowException>(() =>
+            Pricing.WithSlippage(Price.FromUnits(long.MaxValue), BasisPoints.FromUnits(1), Side.Buy));
+
+    [Fact]
+    public void DefaultPrice_AndUndefinedSide_AreRefused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Pricing.Notional(default, Quantity.FromUnits(1), Side.Buy));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Pricing.WithSlippage(default, BasisPoints.FromUnits(1), Side.Sell));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Pricing.Notional(Price.FromUnits(1), Quantity.FromUnits(1), (Side)5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Pricing.WithSlippage(Price.FromUnits(1), BasisPoints.FromUnits(1), (Side)5));
+    }
 }
