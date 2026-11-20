@@ -49,8 +49,14 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
                     "(type = 'limit' AND limit_price IS NOT NULL AND limit_price > 0) OR (type = 'market' AND limit_price IS NULL)");
                 // a market order is filled or rejected in its own transaction, so it is never open
                 t.HasCheckConstraint("ck_orders_market_never_open", "NOT (type = 'market' AND status = 'open')");
+                // cash is reserved only by an open limit buy; every other order holds nothing
+                t.HasCheckConstraint("ck_orders_reservation_only_open_limit_buy",
+                    "reserved_micro = 0 OR (side = 'buy' AND type = 'limit' AND status = 'open')");
+                t.HasCheckConstraint("ck_orders_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
             });
             e.HasKey(x => x.Id);
+            // what a fill must agree with: the order's own account, symbol, side and (whole-fill) quantity
+            e.HasAlternateKey(x => new { x.Id, x.AccountId, x.Symbol, x.Side, x.Quantity }).HasName("ux_orders_fill_target");
             e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.AccountId).HasColumnName("account_id");
             e.Property(x => x.Symbol).HasColumnName("symbol");
@@ -76,6 +82,7 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
                 t.HasCheckConstraint("ck_fills_quantity_positive", "quantity > 0");
                 t.HasCheckConstraint("ck_fills_price_positive", "price > 0");
                 t.HasCheckConstraint("ck_fills_notional_not_negative", "notional_micro >= 0");
+                t.HasCheckConstraint("ck_fills_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
             });
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasColumnName("id");
@@ -87,7 +94,13 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
             e.Property(x => x.Price).HasColumnName("price");
             e.Property(x => x.NotionalMicro).HasColumnName("notional_micro");
             e.Property(x => x.FilledAt).HasColumnName("filled_at").HasDefaultValueSql("now()");
-            e.HasOne<OrderRow>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
+            e.HasAlternateKey(x => new { x.Id, x.AccountId, x.OrderId }).HasName("ux_fills_entry_target");
+            // a fill agrees with its order on account, symbol, side and quantity (the database checks it)
+            e.HasOne<OrderRow>().WithMany()
+                .HasForeignKey(x => new { x.OrderId, x.AccountId, x.Symbol, x.Side, x.Quantity })
+                .HasPrincipalKey(x => new { x.Id, x.AccountId, x.Symbol, x.Side, x.Quantity })
+                .HasConstraintName("fk_fills_order_match")
+                .OnDelete(DeleteBehavior.Restrict);
             e.HasOne<AccountRow>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
             // one fill per order: whole fills only, and a second fill is refused by the database
             e.HasIndex(x => x.OrderId).IsUnique().HasDatabaseName("ux_fills_order");
@@ -99,6 +112,11 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
             {
                 t.HasCheckConstraint("ck_ledger_entries_kind", "kind IN ('initial_deposit','buy_fill','sell_fill')");
                 t.HasCheckConstraint("ck_ledger_entries_amount_not_zero", "amount_micro <> 0");
+                // money in is positive, money out is negative; a fill entry names its fill and order, a deposit names neither
+                t.HasCheckConstraint("ck_ledger_entries_kind_sign_link",
+                    "(kind = 'initial_deposit' AND amount_micro > 0 AND fill_id IS NULL AND order_id IS NULL) OR " +
+                    "(kind = 'buy_fill' AND amount_micro < 0 AND fill_id IS NOT NULL AND order_id IS NOT NULL) OR " +
+                    "(kind = 'sell_fill' AND amount_micro > 0 AND fill_id IS NOT NULL AND order_id IS NOT NULL)");
             });
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasColumnName("id").UseIdentityByDefaultColumn();
@@ -109,8 +127,11 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
             e.Property(x => x.FillId).HasColumnName("fill_id");
             e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
             e.HasOne<AccountRow>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
-            e.HasOne<OrderRow>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
-            e.HasOne<FillRow>().WithMany().HasForeignKey(x => x.FillId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<FillRow>().WithMany()
+                .HasForeignKey(x => new { x.FillId, x.AccountId, x.OrderId })
+                .HasPrincipalKey(x => new { x.Id, x.AccountId, x.OrderId })
+                .HasConstraintName("fk_ledger_entries_fill_match")
+                .OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => x.FillId).IsUnique().HasDatabaseName("ux_ledger_entries_fill"); // one entry per fill
             e.HasIndex(x => new { x.AccountId, x.Id }).HasDatabaseName("ix_ledger_entries_account");
         });
@@ -124,6 +145,8 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
                 // a sell cannot promise more shares than are owned
                 t.HasCheckConstraint("ck_positions_committed_within_quantity", "committed_quantity <= quantity");
                 t.HasCheckConstraint("ck_positions_cost_basis_not_negative", "cost_basis_micro >= 0");
+                t.HasCheckConstraint("ck_positions_no_cost_without_shares", "quantity > 0 OR cost_basis_micro = 0");
+                t.HasCheckConstraint("ck_positions_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
             });
             e.HasKey(x => new { x.AccountId, x.Symbol });
             e.Property(x => x.AccountId).HasColumnName("account_id");
@@ -138,7 +161,11 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
 
         b.Entity<OutboxRow>(e =>
         {
-            e.ToTable("outbox");
+            e.ToTable("outbox", t =>
+            {
+                t.HasCheckConstraint("ck_outbox_topic_length", "char_length(topic) BETWEEN 1 AND 200");
+                t.HasCheckConstraint("ck_outbox_key_length", "char_length(key) BETWEEN 1 AND 200");
+            });
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasColumnName("id").UseIdentityByDefaultColumn(); // the id is the publish order
             e.Property(x => x.Topic).HasColumnName("topic");
@@ -154,6 +181,8 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
             e.ToTable("idempotency_keys", t =>
             {
                 t.HasCheckConstraint("ck_idempotency_keys_status", "status IN ('in_progress','completed')");
+                t.HasCheckConstraint("ck_idempotency_keys_key_length", "char_length(key) BETWEEN 1 AND 200");
+                t.HasCheckConstraint("ck_idempotency_keys_hash_length", "char_length(request_hash) BETWEEN 1 AND 200");
                 // a completed key carries the response to replay; an in-progress one has none yet
                 t.HasCheckConstraint("ck_idempotency_keys_response",
                     "(status = 'in_progress' AND response_status IS NULL AND response_body IS NULL AND completed_at IS NULL) OR " +

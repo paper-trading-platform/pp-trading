@@ -45,6 +45,8 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_outbox", x => x.id);
+                    table.CheckConstraint("ck_outbox_key_length", "char_length(key) BETWEEN 1 AND 200");
+                    table.CheckConstraint("ck_outbox_topic_length", "char_length(topic) BETWEEN 1 AND 200");
                 });
 
             migrationBuilder.CreateTable(
@@ -67,12 +69,15 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_orders", x => x.id);
+                    table.UniqueConstraint("ux_orders_fill_target", x => new { x.id, x.account_id, x.symbol, x.side, x.quantity });
                     table.CheckConstraint("ck_orders_limit_price_shape", "(type = 'limit' AND limit_price IS NOT NULL AND limit_price > 0) OR (type = 'market' AND limit_price IS NULL)");
                     table.CheckConstraint("ck_orders_market_never_open", "NOT (type = 'market' AND status = 'open')");
                     table.CheckConstraint("ck_orders_quantity_positive", "quantity > 0");
+                    table.CheckConstraint("ck_orders_reservation_only_open_limit_buy", "reserved_micro = 0 OR (side = 'buy' AND type = 'limit' AND status = 'open')");
                     table.CheckConstraint("ck_orders_reserved_not_negative", "reserved_micro >= 0");
                     table.CheckConstraint("ck_orders_side", "side IN ('buy','sell')");
                     table.CheckConstraint("ck_orders_status", "status IN ('open','filled','cancelled','rejected')");
+                    table.CheckConstraint("ck_orders_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
                     table.CheckConstraint("ck_orders_type", "type IN ('market','limit')");
                     table.ForeignKey(
                         name: "FK_orders_accounts_account_id",
@@ -100,7 +105,9 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                     table.CheckConstraint("ck_positions_committed_not_negative", "committed_quantity >= 0");
                     table.CheckConstraint("ck_positions_committed_within_quantity", "committed_quantity <= quantity");
                     table.CheckConstraint("ck_positions_cost_basis_not_negative", "cost_basis_micro >= 0");
+                    table.CheckConstraint("ck_positions_no_cost_without_shares", "quantity > 0 OR cost_basis_micro = 0");
                     table.CheckConstraint("ck_positions_quantity_not_negative", "quantity >= 0");
+                    table.CheckConstraint("ck_positions_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
                     table.ForeignKey(
                         name: "FK_positions_accounts_account_id",
                         column: x => x.account_id,
@@ -126,10 +133,12 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_fills", x => x.id);
+                    table.UniqueConstraint("ux_fills_entry_target", x => new { x.id, x.account_id, x.order_id });
                     table.CheckConstraint("ck_fills_notional_not_negative", "notional_micro >= 0");
                     table.CheckConstraint("ck_fills_price_positive", "price > 0");
                     table.CheckConstraint("ck_fills_quantity_positive", "quantity > 0");
                     table.CheckConstraint("ck_fills_side", "side IN ('buy','sell')");
+                    table.CheckConstraint("ck_fills_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
                     table.ForeignKey(
                         name: "FK_fills_accounts_account_id",
                         column: x => x.account_id,
@@ -137,10 +146,10 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                         principalColumn: "id",
                         onDelete: ReferentialAction.Restrict);
                     table.ForeignKey(
-                        name: "FK_fills_orders_order_id",
-                        column: x => x.order_id,
+                        name: "fk_fills_order_match",
+                        columns: x => new { x.order_id, x.account_id, x.symbol, x.side, x.quantity },
                         principalTable: "orders",
-                        principalColumn: "id",
+                        principalColumns: new[] { "id", "account_id", "symbol", "side", "quantity" },
                         onDelete: ReferentialAction.Restrict);
                 });
 
@@ -161,6 +170,8 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_idempotency_keys", x => new { x.account_id, x.key });
+                    table.CheckConstraint("ck_idempotency_keys_hash_length", "char_length(request_hash) BETWEEN 1 AND 200");
+                    table.CheckConstraint("ck_idempotency_keys_key_length", "char_length(key) BETWEEN 1 AND 200");
                     table.CheckConstraint("ck_idempotency_keys_response", "(status = 'in_progress' AND response_status IS NULL AND response_body IS NULL AND completed_at IS NULL) OR (status = 'completed' AND response_status IS NOT NULL AND response_body IS NOT NULL AND completed_at IS NOT NULL)");
                     table.CheckConstraint("ck_idempotency_keys_status", "status IN ('in_progress','completed')");
                     table.ForeignKey(
@@ -195,6 +206,7 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                     table.PrimaryKey("PK_ledger_entries", x => x.id);
                     table.CheckConstraint("ck_ledger_entries_amount_not_zero", "amount_micro <> 0");
                     table.CheckConstraint("ck_ledger_entries_kind", "kind IN ('initial_deposit','buy_fill','sell_fill')");
+                    table.CheckConstraint("ck_ledger_entries_kind_sign_link", "(kind = 'initial_deposit' AND amount_micro > 0 AND fill_id IS NULL AND order_id IS NULL) OR (kind = 'buy_fill' AND amount_micro < 0 AND fill_id IS NOT NULL AND order_id IS NOT NULL) OR (kind = 'sell_fill' AND amount_micro > 0 AND fill_id IS NOT NULL AND order_id IS NOT NULL)");
                     table.ForeignKey(
                         name: "FK_ledger_entries_accounts_account_id",
                         column: x => x.account_id,
@@ -202,16 +214,10 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                         principalColumn: "id",
                         onDelete: ReferentialAction.Restrict);
                     table.ForeignKey(
-                        name: "FK_ledger_entries_fills_fill_id",
-                        column: x => x.fill_id,
+                        name: "fk_ledger_entries_fill_match",
+                        columns: x => new { x.fill_id, x.account_id, x.order_id },
                         principalTable: "fills",
-                        principalColumn: "id",
-                        onDelete: ReferentialAction.Restrict);
-                    table.ForeignKey(
-                        name: "FK_ledger_entries_orders_order_id",
-                        column: x => x.order_id,
-                        principalTable: "orders",
-                        principalColumn: "id",
+                        principalColumns: new[] { "id", "account_id", "order_id" },
                         onDelete: ReferentialAction.Restrict);
                 });
 
@@ -219,6 +225,11 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                 name: "IX_fills_account_id",
                 table: "fills",
                 column: "account_id");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_fills_order_id_account_id_symbol_side_quantity",
+                table: "fills",
+                columns: new[] { "order_id", "account_id", "symbol", "side", "quantity" });
 
             migrationBuilder.CreateIndex(
                 name: "ux_fills_order",
@@ -237,9 +248,9 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                 columns: new[] { "account_id", "id" });
 
             migrationBuilder.CreateIndex(
-                name: "IX_ledger_entries_order_id",
+                name: "IX_ledger_entries_fill_id_account_id_order_id",
                 table: "ledger_entries",
-                column: "order_id");
+                columns: new[] { "fill_id", "account_id", "order_id" });
 
             migrationBuilder.CreateIndex(
                 name: "ux_ledger_entries_fill",
@@ -265,23 +276,48 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                 column: "id",
                 filter: "published_at IS NULL");
 
-            // Hand-written: EF cannot express a trigger. A ledger entry is never changed or removed: a mistake is
-            // corrected by a new entry. The statement trigger also stops TRUNCATE, which row triggers do not see.
+            // Hand-written: EF cannot express triggers. History is never rewritten: ledger entries and fills are
+            // append-only, orders and accounts are never deleted, and an order's state only moves forward from
+            // `open` (a corrected mistake is a new row). Statement triggers also stop TRUNCATE, which row triggers
+            // do not see (and TRUNCATE ... CASCADE fires them for every table it reaches).
             migrationBuilder.Sql("""
-                CREATE FUNCTION ledger_entries_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+                CREATE FUNCTION forbid_change() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN
-                    RAISE EXCEPTION 'ledger_entries is append-only: % is not allowed', TG_OP USING ERRCODE = 'restrict_violation';
+                    RAISE EXCEPTION '% is append-only: % is not allowed', TG_TABLE_NAME, TG_OP USING ERRCODE = 'restrict_violation';
                 END;
                 $$;
                 """);
             migrationBuilder.Sql("""
-                CREATE TRIGGER ledger_entries_no_change BEFORE UPDATE OR DELETE ON ledger_entries
-                FOR EACH ROW EXECUTE FUNCTION ledger_entries_append_only();
+                CREATE FUNCTION forbid_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION '% rows are never deleted (% is not allowed)', TG_TABLE_NAME, TG_OP USING ERRCODE = 'restrict_violation';
+                END;
+                $$;
                 """);
             migrationBuilder.Sql("""
-                CREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries
-                FOR EACH STATEMENT EXECUTE FUNCTION ledger_entries_append_only();
+                CREATE FUNCTION orders_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.account_id <> OLD.account_id OR NEW.symbol <> OLD.symbol OR NEW.side <> OLD.side
+                       OR NEW.type <> OLD.type OR NEW.quantity <> OLD.quantity
+                       OR NEW.limit_price IS DISTINCT FROM OLD.limit_price THEN
+                        RAISE EXCEPTION 'an order does not change after it is placed' USING ERRCODE = 'restrict_violation';
+                    END IF;
+                    IF OLD.status <> 'open' AND NEW.status <> OLD.status THEN
+                        RAISE EXCEPTION 'order % is already % and stays so', OLD.id, OLD.status USING ERRCODE = 'restrict_violation';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$;
                 """);
+            migrationBuilder.Sql("CREATE TRIGGER ledger_entries_no_change BEFORE UPDATE OR DELETE ON ledger_entries FOR EACH ROW EXECUTE FUNCTION forbid_change();");
+            migrationBuilder.Sql("CREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries FOR EACH STATEMENT EXECUTE FUNCTION forbid_change();");
+            migrationBuilder.Sql("CREATE TRIGGER fills_no_change BEFORE UPDATE OR DELETE ON fills FOR EACH ROW EXECUTE FUNCTION forbid_change();");
+            migrationBuilder.Sql("CREATE TRIGGER fills_no_truncate BEFORE TRUNCATE ON fills FOR EACH STATEMENT EXECUTE FUNCTION forbid_change();");
+            migrationBuilder.Sql("CREATE TRIGGER orders_no_delete BEFORE DELETE ON orders FOR EACH ROW EXECUTE FUNCTION forbid_delete();");
+            migrationBuilder.Sql("CREATE TRIGGER orders_no_truncate BEFORE TRUNCATE ON orders FOR EACH STATEMENT EXECUTE FUNCTION forbid_delete();");
+            migrationBuilder.Sql("CREATE TRIGGER orders_guard BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION orders_guard();");
+            migrationBuilder.Sql("CREATE TRIGGER accounts_no_delete BEFORE DELETE ON accounts FOR EACH ROW EXECUTE FUNCTION forbid_delete();");
+            migrationBuilder.Sql("CREATE TRIGGER accounts_no_truncate BEFORE TRUNCATE ON accounts FOR EACH STATEMENT EXECUTE FUNCTION forbid_delete();");
         }
 
         /// <inheritdoc />
@@ -307,6 +343,10 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
             migrationBuilder.DropTable(
                 name: "accounts");
+
+            migrationBuilder.Sql("DROP FUNCTION IF EXISTS orders_guard();");
+            migrationBuilder.Sql("DROP FUNCTION IF EXISTS forbid_delete();");
+            migrationBuilder.Sql("DROP FUNCTION IF EXISTS forbid_change();"); // the triggers went with their tables
         }
     }
 }

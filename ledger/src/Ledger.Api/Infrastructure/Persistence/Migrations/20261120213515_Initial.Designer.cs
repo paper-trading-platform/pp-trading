@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Ledger.Api.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(LedgerDbContext))]
-    [Migration("20261120212937_Initial")]
+    [Migration("20261120213515_Initial")]
     partial class Initial
     {
         /// <inheritdoc />
@@ -111,11 +111,16 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasAlternateKey("Id", "AccountId", "OrderId")
+                        .HasName("ux_fills_entry_target");
+
                     b.HasIndex("AccountId");
 
                     b.HasIndex("OrderId")
                         .IsUnique()
                         .HasDatabaseName("ux_fills_order");
+
+                    b.HasIndex("OrderId", "AccountId", "Symbol", "Side", "Quantity");
 
                     b.ToTable("fills", null, t =>
                         {
@@ -126,6 +131,8 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_fills_quantity_positive", "quantity > 0");
 
                             t.HasCheckConstraint("ck_fills_side", "side IN ('buy','sell')");
+
+                            t.HasCheckConstraint("ck_fills_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
                         });
                 });
 
@@ -177,6 +184,10 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
                     b.ToTable("idempotency_keys", null, t =>
                         {
+                            t.HasCheckConstraint("ck_idempotency_keys_hash_length", "char_length(request_hash) BETWEEN 1 AND 200");
+
+                            t.HasCheckConstraint("ck_idempotency_keys_key_length", "char_length(key) BETWEEN 1 AND 200");
+
                             t.HasCheckConstraint("ck_idempotency_keys_response", "(status = 'in_progress' AND response_status IS NULL AND response_body IS NULL AND completed_at IS NULL) OR (status = 'completed' AND response_status IS NOT NULL AND response_body IS NOT NULL AND completed_at IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_idempotency_keys_status", "status IN ('in_progress','completed')");
@@ -225,16 +236,18 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_ledger_entries_fill");
 
-                    b.HasIndex("OrderId");
-
                     b.HasIndex("AccountId", "Id")
                         .HasDatabaseName("ix_ledger_entries_account");
+
+                    b.HasIndex("FillId", "AccountId", "OrderId");
 
                     b.ToTable("ledger_entries", null, t =>
                         {
                             t.HasCheckConstraint("ck_ledger_entries_amount_not_zero", "amount_micro <> 0");
 
                             t.HasCheckConstraint("ck_ledger_entries_kind", "kind IN ('initial_deposit','buy_fill','sell_fill')");
+
+                            t.HasCheckConstraint("ck_ledger_entries_kind_sign_link", "(kind = 'initial_deposit' AND amount_micro > 0 AND fill_id IS NULL AND order_id IS NULL) OR (kind = 'buy_fill' AND amount_micro < 0 AND fill_id IS NOT NULL AND order_id IS NOT NULL) OR (kind = 'sell_fill' AND amount_micro > 0 AND fill_id IS NOT NULL AND order_id IS NOT NULL)");
                         });
                 });
 
@@ -303,6 +316,9 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasAlternateKey("Id", "AccountId", "Symbol", "Side", "Quantity")
+                        .HasName("ux_orders_fill_target");
+
                     b.HasIndex("Symbol")
                         .HasDatabaseName("ix_orders_open_limit_by_symbol")
                         .HasFilter("status = 'open' AND type = 'limit'");
@@ -319,11 +335,15 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_orders_quantity_positive", "quantity > 0");
 
+                            t.HasCheckConstraint("ck_orders_reservation_only_open_limit_buy", "reserved_micro = 0 OR (side = 'buy' AND type = 'limit' AND status = 'open')");
+
                             t.HasCheckConstraint("ck_orders_reserved_not_negative", "reserved_micro >= 0");
 
                             t.HasCheckConstraint("ck_orders_side", "side IN ('buy','sell')");
 
                             t.HasCheckConstraint("ck_orders_status", "status IN ('open','filled','cancelled','rejected')");
+
+                            t.HasCheckConstraint("ck_orders_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
 
                             t.HasCheckConstraint("ck_orders_type", "type IN ('market','limit')");
                         });
@@ -369,7 +389,12 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_outbox_unpublished")
                         .HasFilter("published_at IS NULL");
 
-                    b.ToTable("outbox", (string)null);
+                    b.ToTable("outbox", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_outbox_key_length", "char_length(key) BETWEEN 1 AND 200");
+
+                            t.HasCheckConstraint("ck_outbox_topic_length", "char_length(topic) BETWEEN 1 AND 200");
+                        });
                 });
 
             modelBuilder.Entity("Ledger.Api.Infrastructure.Persistence.PositionRow", b =>
@@ -414,7 +439,11 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_positions_cost_basis_not_negative", "cost_basis_micro >= 0");
 
+                            t.HasCheckConstraint("ck_positions_no_cost_without_shares", "quantity > 0 OR cost_basis_micro = 0");
+
                             t.HasCheckConstraint("ck_positions_quantity_not_negative", "quantity >= 0");
+
+                            t.HasCheckConstraint("ck_positions_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
                         });
                 });
 
@@ -428,9 +457,11 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
                     b.HasOne("Ledger.Api.Infrastructure.Persistence.OrderRow", null)
                         .WithMany()
-                        .HasForeignKey("OrderId")
+                        .HasForeignKey("OrderId", "AccountId", "Symbol", "Side", "Quantity")
+                        .HasPrincipalKey("Id", "AccountId", "Symbol", "Side", "Quantity")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("fk_fills_order_match");
                 });
 
             modelBuilder.Entity("Ledger.Api.Infrastructure.Persistence.IdempotencyKeyRow", b =>
@@ -457,13 +488,10 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
 
                     b.HasOne("Ledger.Api.Infrastructure.Persistence.FillRow", null)
                         .WithMany()
-                        .HasForeignKey("FillId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.HasOne("Ledger.Api.Infrastructure.Persistence.OrderRow", null)
-                        .WithMany()
-                        .HasForeignKey("OrderId")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .HasForeignKey("FillId", "AccountId", "OrderId")
+                        .HasPrincipalKey("Id", "AccountId", "OrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_ledger_entries_fill_match");
                 });
 
             modelBuilder.Entity("Ledger.Api.Infrastructure.Persistence.OrderRow", b =>

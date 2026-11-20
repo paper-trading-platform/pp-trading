@@ -6,7 +6,7 @@ namespace Ledger.Tests.Persistence;
 // The schema's promises, each proved against a real PostgreSQL (docs/wp/E6.1.md). The database itself must
 // refuse the bad row: no code of ours is involved except the migration.
 [Collection(PostgresCollection.Name)]
-public class SchemaTests(PostgresFixture pg)
+public partial class SchemaTests(PostgresFixture pg)
 {
     private const string CheckViolation = "23514";
     private const string UniqueViolation = "23505";

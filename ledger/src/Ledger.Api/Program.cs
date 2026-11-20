@@ -16,7 +16,7 @@ if (args.Length > 0 && args[0] == "migrate")
         Console.WriteLine("ledger database: migrations applied");
         return 0;
     }
-    catch (Exception e) when (e is Npgsql.NpgsqlException or InvalidOperationException or TimeoutException or ArgumentException)
+    catch (Exception e)
     {
         Console.Error.WriteLine($"error: migrating the ledger database failed: {e.GetType().Name}");
         return 1;
