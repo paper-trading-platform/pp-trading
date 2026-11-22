@@ -1,8 +1,11 @@
-# Stub targets from the initial setup (E0.1). The folder's first WP replaces them with real ones.
-.PHONY: test lint
+.PHONY: test lint bench
 
 test:
-	@echo "trading/order-engine: no tests yet"
+	go test -race ./...
 
 lint:
-	@echo "trading/order-engine: no linters yet"
+	@test -z "$$(gofmt -l .)" || { echo "gofmt needed on:"; gofmt -l .; exit 1; }
+	go vet ./...
+
+bench:
+	go test -run '^$$' -bench . -benchmem ./internal/book/
