@@ -14,3 +14,12 @@ EF Core migrations in `src/Ledger.Api/Infrastructure/Persistence/Migrations`. Ap
 - **Settings:** `LEDGER_DB_CONNECTION` (required; the service refuses to start without it and never prints its value).
 - **Not built yet:** the Dockerfile and the compose service and route (a `deploy` WP), permissions such as `orders:write` (E6.5), orders.
 - **Tests:** `make test` needs Docker (Testcontainers Postgres). On a machine without .NET 10 run `dotnet test` in the `mcr.microsoft.com/dotnet/sdk:10.0` image with `--network host`, the Docker socket mounted and `TESTCONTAINERS_RYUK_DISABLED=true`.
+
+## Idempotency keys (E6.4)
+`Infrastructure/Idempotency` is the gate every money command goes through (`POST /orders` uses it from E6.5): `IdempotencyGate.RunAsync(db, account, key, requestHash, work)`.
+- **One transaction** holds the key row, the work (the order, the fill, the ledger entries) and the stored answer. A crash, an exception or a rejected command leaves **none** of it, so a retry can never order twice and a failed command leaves the key free to use again.
+- **In flight:** an advisory transaction lock on the account and key is tried first; if another request holds it the answer is a 409 `idempotency-in-flight` with `Retry-After: 1` at once, without waiting. (Two keys can share a lock hash: a spurious, retryable 409, never a wrong answer.)
+- **Replay:** the same key and the same body after a commit gets the stored status and body back (200 in the contract's shape) with `Idempotent-Replayed: true`. **Another body** with the key is a 422 `idempotency-key-reused`. A key row older than 24 hours is replaced. Keys are per account.
+- **The body hash** (`RequestHasher`) is the SHA-256 of the body in canonical form (properties sorted at every level, no whitespace), so the same content in another order or layout is the same request.
+- **The header** (`IdempotencyHeader`): exactly one `Idempotency-Key`, 8 to 128 characters of `A-Za-z0-9_-`, else a 400.
+- A fresh answer and a replay are the same text: the stored JSON is read back as the database keeps it.
