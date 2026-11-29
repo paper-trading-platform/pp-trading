@@ -1,4 +1,9 @@
+using Ledger.Api.Features.Accounts.GetAccount;
 using Ledger.Api.Infrastructure;
+using Ledger.Api.Infrastructure.Auth;
+using Ledger.Api.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 // `Ledger.Api migrate` applies the database migrations and exits (the E14a image runs it as a job).
 if (args.Length > 0 && args[0] == "migrate")
@@ -24,9 +29,34 @@ if (args.Length > 0 && args[0] == "migrate")
 }
 
 var builder = WebApplication.CreateBuilder(args);
+// The connection string is read when the first request needs it (environment only; a password is never printed).
+builder.Services.AddDbContext<LedgerDbContext>((sp, options) => options.UseNpgsql(sp.GetRequiredService<IConfiguration>()["LEDGER_DB_CONNECTION"]));
+// The token check (E6.2): auth's keys come from AUTH_JWKS_URL (the compose network name by default), fetched on first use.
+builder.Services.TryAddSingleton(TimeProvider.System);
+builder.Services.TryAddSingleton(_ => JwksHttp.Create());
+builder.Services.AddSingleton(sp =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    static TimeSpan Seconds(string? value, int fallback) => TimeSpan.FromSeconds(int.TryParse(value, out var n) && n > 0 ? n : fallback);
+    return new JwksKeyStore(config["AUTH_JWKS_URL"] ?? "http://auth:8080/.well-known/jwks.json", sp.GetRequiredService<JwksHttp>(), sp.GetRequiredService<TimeProvider>(),
+        Seconds(config["AUTH_JWKS_CACHE_SECONDS"], 300), Seconds(config["AUTH_JWKS_MIN_REFRESH_SECONDS"], 30), TimeSpan.FromSeconds(5), sp.GetRequiredService<ILogger<JwksKeyStore>>());
+});
+builder.Services.AddSingleton<TokenValidator>();
+builder.Services.AddSingleton<RequireUser>();
 var app = builder.Build();
 
+if (string.IsNullOrWhiteSpace(app.Configuration["LEDGER_DB_CONNECTION"]))
+{
+    // The name only: a connection string holds a password and is never printed.
+    Console.Error.WriteLine("error: LEDGER_DB_CONNECTION is not set (an Npgsql connection string)");
+    return 2;
+}
+
 app.MapGet("/healthz", () => Results.Ok());
+app.MapGetAccount();
 
 app.Run();
 return 0;
+
+// The integration tests start the real application through WebApplicationFactory<Program>.
+public partial class Program;
