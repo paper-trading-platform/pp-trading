@@ -211,7 +211,8 @@ public class IdempotencyGateTests(PostgresFixture pg)
         var pid = await inside.Task;
         await db.ExecuteAsync("SELECT pg_terminate_backend(@pid)", ("pid", pid));
         killed.SetResult();
-        await Assert.ThrowsAnyAsync<Exception>(() => running.WaitAsync(TimeSpan.FromSeconds(30)));
+        var failure = await Assert.ThrowsAnyAsync<Exception>(() => running.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.IsNotType<TimeoutException>(failure); // it failed because of the dead connection, it did not hang
         Assert.Equal(0, await db.CountAsync("SELECT count(*) FROM orders"));
         Assert.Equal(0, await db.CountAsync("SELECT count(*) FROM idempotency_keys"));
         Assert.Equal(GateKind.Fresh, (await RunAsync(db, "key-number-1", "hash-a", OrderWork(db.Account))).Kind);
@@ -250,7 +251,8 @@ public class IdempotencyGateTests(PostgresFixture pg)
         }
 
         var replayed = await Run(IdempotencyAnswers.For(replay));
-        Assert.Equal(201, replayed.Status);
+        Assert.Equal(201, replay.Status); // what is stored
+        Assert.Equal(200, replayed.Status); // what the contract says a replay answers (the 201 was the first answer)
         Assert.Equal("true", replayed.Headers["Idempotent-Replayed"].ToString());
         Assert.Equal(fresh.Body, replayed.Body);
 

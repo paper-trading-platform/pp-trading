@@ -5,7 +5,7 @@ public static class IdempotencyAnswers
 {
     public static IResult For(GateOutcome outcome) => outcome.Kind switch
     {
-        GateKind.Replayed => new Stored(outcome.Status, outcome.Body),
+        GateKind.Replayed => new Stored(StatusCodes.Status200OK, outcome.Body), // the contract: a replay is a 200 (the stored 201 was the first answer)
         GateKind.InFlight => new WithHeader(
             Results.Problem(type: "urn:pptrade:problem:idempotency-in-flight", title: "The same request is still in progress", statusCode: StatusCodes.Status409Conflict),
             "Retry-After", "1"),
@@ -14,7 +14,7 @@ public static class IdempotencyAnswers
         _ => throw new InvalidOperationException("a fresh outcome is answered by the command itself"),
     };
 
-    /// <summary>The stored answer, replayed: its status and body, marked `Idempotent-Replayed: true`.</summary>
+    /// <summary>The stored answer, replayed: its body with the status the contract gives a replay, marked `Idempotent-Replayed: true`.</summary>
     private sealed class Stored(int status, string body) : IResult
     {
         public async Task ExecuteAsync(HttpContext httpContext)

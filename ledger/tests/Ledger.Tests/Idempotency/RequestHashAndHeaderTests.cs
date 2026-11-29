@@ -6,7 +6,7 @@ namespace Ledger.Tests.Idempotency;
 
 public class RequestHashAndHeaderTests
 {
-    private static string Hash(string json) => RequestHasher.Hash(JsonDocument.Parse(json).RootElement);
+    private static string Hash(string json, string operation = "POST /orders") => RequestHasher.Hash(operation, JsonDocument.Parse(json).RootElement);
 
     [Fact]
     public void The_same_content_in_another_order_or_layout_has_the_same_hash()

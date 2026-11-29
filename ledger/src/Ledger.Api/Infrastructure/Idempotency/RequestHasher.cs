@@ -11,10 +11,15 @@ namespace Ledger.Api.Infrastructure.Idempotency;
 /// </summary>
 public static class RequestHasher
 {
-    public static string Hash(JsonElement body)
+    /// <summary>The operation (`POST /orders`) is part of what is hashed: a key reused on another endpoint with the same body is another request.</summary>
+    public static string Hash(string operation, JsonElement body)
     {
         using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer)) Write(writer, body);
+        buffer.Write(Encoding.UTF8.GetBytes(operation));
+        buffer.WriteByte(0);
+        using var writer = new Utf8JsonWriter(buffer);
+        Write(writer, body);
+        writer.Flush();
         return Convert.ToHexStringLower(SHA256.HashData(buffer.ToArray()));
     }
 
@@ -24,9 +29,9 @@ public static class RequestHasher
         {
             case JsonValueKind.Object:
                 writer.WriteStartObject();
-                foreach (var property in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                foreach (var property in element.EnumerateObject().OrderBy(p => SafeName(p), StringComparer.Ordinal))
                 {
-                    writer.WritePropertyName(property.Name);
+                    writer.WritePropertyName(SafeName(property));
                     Write(writer, property.Value);
                 }
                 writer.WriteEndObject();
@@ -37,7 +42,14 @@ public static class RequestHasher
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:
-                writer.WriteStringValue(element.GetString());
+                try
+                {
+                    writer.WriteStringValue(element.GetString());
+                }
+                catch (InvalidOperationException)
+                {
+                    writer.WriteStringValue(element.GetRawText()); // a lone surrogate cannot be decoded: its text as written still tells requests apart
+                }
                 break;
             case JsonValueKind.Number:
                 writer.WriteRawValue(element.GetRawText());
@@ -51,6 +63,18 @@ public static class RequestHasher
             default:
                 writer.WriteNullValue();
                 break;
+        }
+    }
+
+    private static string SafeName(JsonProperty property)
+    {
+        try
+        {
+            return property.Name;
+        }
+        catch (InvalidOperationException)
+        {
+            return property.Value.ValueKind.ToString() + ":undecodable-name";
         }
     }
 }
