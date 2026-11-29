@@ -45,12 +45,14 @@ public static class GetAccountEndpoint
 
         // The positions are valued at their cost basis until the portfolio slices (E8) price them: no price is read here.
         var rows = await db.Database.SqlQuery<Row>($"""
-            SELECT a.cash_micro AS "Cash", a.reserved_micro AS "Reserved",
+            SELECT (a.cash_micro - a.reserved_micro) AS "Cash", a.reserved_micro AS "Reserved",
                    COALESCE((SELECT sum(p.cost_basis_micro) FROM positions p WHERE p.account_id = a.id), 0)::bigint AS "Positions"
             FROM accounts a WHERE a.id = {user}
             """).ToListAsync(ct);
         if (rows.Count == 0) return Results.Problem(type: "urn:pptrade:problem:internal", title: "Something went wrong", statusCode: StatusCodes.Status500InternalServerError);
 
+        // accounts.cash_micro is the total cash and reserved_micro is the part of it held for open limit buys (reserved <= cash is a database
+        // check), so what is free to spend is the difference, and equity counts the reserved part once: free + reserved + positions.
         var cash = Money.FromUnits(rows[0].Cash);
         var reserved = Money.FromUnits(rows[0].Reserved);
         var positions = Money.FromUnits(rows[0].Positions);

@@ -191,4 +191,63 @@ public class AccountTests(PostgresFixture pg)
         Assert.DoesNotContain(env.Alice.ToString(), all);
         Assert.DoesNotContain("auth.test", all);
     }
+
+    [Fact]
+    public async Task Cash_is_what_is_free_to_spend_and_equity_counts_reserved_cash_once()
+    {
+        // contract: cash is free to spend, reservedCash is held for open limit buys, equity = cash + reservedCash + positionsValue.
+        // The stored cash_micro is the total (reserved_micro <= cash_micro), so the free cash is the difference.
+        await using var env = await LedgerEnv.CreateAsync(pg);
+        await env.GetAccountAsync(env.TokenFor(env.Alice)); // creates the account
+        await env.ExecuteAsync("UPDATE accounts SET reserved_micro = 10000000000 WHERE id = @id", ("id", env.Alice)); // 10,000.000000 reserved
+        await env.ExecuteAsync("INSERT INTO positions (account_id, symbol, quantity, committed_quantity, cost_basis_micro, realized_pnl_micro) VALUES (@id, 'BTCUSDT', 12345678, 0, 8083692221, 0)", ("id", env.Alice));
+        var r = await env.GetAccountAsync(env.TokenFor(env.Alice));
+        Assert.Equal("90000.000000", r.Body.GetProperty("cash").GetString()); // 100,000 total minus 10,000 held
+        Assert.Equal("10000.000000", r.Body.GetProperty("reservedCash").GetString());
+        Assert.Equal("8083.692221", r.Body.GetProperty("positionsValue").GetString());
+        Assert.Equal("108083.692221", r.Body.GetProperty("equity").GetString()); // 90,000 + 10,000 + 8,083.692221: the reserved cash once
+    }
+
+    [Fact]
+    public async Task One_users_positions_never_show_in_another_users_account()
+    {
+        await using var env = await LedgerEnv.CreateAsync(pg);
+        await env.GetAccountAsync(env.TokenFor(env.Alice));
+        await env.GetAccountAsync(env.TokenFor(env.Bob));
+        await env.ExecuteAsync("INSERT INTO positions (account_id, symbol, quantity, committed_quantity, cost_basis_micro, realized_pnl_micro) VALUES (@id, 'BTCUSDT', 100000000, 0, 5000000000, 0)", ("id", env.Alice));
+        Assert.Equal("5000.000000", (await env.GetAccountAsync(env.TokenFor(env.Alice))).Body.GetProperty("positionsValue").GetString());
+        Assert.Equal("0.000000", (await env.GetAccountAsync(env.TokenFor(env.Bob))).Body.GetProperty("positionsValue").GetString());
+    }
+
+    [Fact]
+    public async Task A_database_that_cannot_be_reached_is_the_contracts_problem_with_no_detail()
+    {
+        var problem = ContractFiles.Schema("contracts/openapi/common.yaml", "Problem");
+        await using var env = await LedgerEnv.CreateAsync(pg, brokenDatabase: true);
+        var r = await env.GetAccountAsync(env.TokenFor(env.Alice));
+        Assert.Equal(500, r.Status);
+        Assert.Equal("application/problem+json", r.ContentHeaders.ContentType?.MediaType);
+        AssertValid(problem, r.Body);
+        Assert.Equal("urn:pptrade:problem:internal", r.Body.GetProperty("type").GetString());
+        Assert.DoesNotContain("127.0.0.1", r.Raw);
+        Assert.DoesNotContain("Npgsql", r.Raw);
+        string all;
+        lock (env.Logs.Lines) all = string.Join("\n", env.Logs.Lines);
+        Assert.DoesNotContain("Password=none", all); // the connection string never reaches a log
+    }
+
+    [Fact]
+    public async Task The_service_refuses_to_start_without_a_database_and_names_the_variable_only()
+    {
+        var dll = Path.Combine(AppContext.BaseDirectory, "Ledger.Api.dll");
+        Assert.True(File.Exists(dll));
+        var info = new System.Diagnostics.ProcessStartInfo("dotnet", $"\"{dll}\"") { RedirectStandardError = true, RedirectStandardOutput = true };
+        info.Environment["LEDGER_DB_CONNECTION"] = "";
+        info.Environment["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
+        using var process = System.Diagnostics.Process.Start(info)!;
+        var errors = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(2, process.ExitCode);
+        Assert.Contains("LEDGER_DB_CONNECTION", errors);
+    }
 }

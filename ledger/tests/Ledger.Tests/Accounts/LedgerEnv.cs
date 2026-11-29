@@ -49,7 +49,7 @@ public sealed class LedgerEnv : IAsyncDisposable
     public Guid Alice { get; } = Guid.NewGuid();
     public Guid Bob { get; } = Guid.NewGuid();
 
-    public static async Task<LedgerEnv> CreateAsync(PostgresFixture pg, bool publishKey = true)
+    public static async Task<LedgerEnv> CreateAsync(PostgresFixture pg, bool publishKey = true, bool brokenDatabase = false)
     {
         var env = new LedgerEnv();
         if (publishKey) env.Jwks.Keys.Add(env.Key.Jwk());
@@ -57,7 +57,8 @@ public sealed class LedgerEnv : IAsyncDisposable
         await LedgerDatabase.MigrateAsync(env.ConnectionString);
         env._factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
-            b.UseSetting("LEDGER_DB_CONNECTION", env.ConnectionString);
+            // a database that cannot be reached: the service must answer with the contract's problem, not an empty 500
+            b.UseSetting("LEDGER_DB_CONNECTION", brokenDatabase ? "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=2" : env.ConnectionString);
             b.UseSetting("AUTH_JWKS_URL", "http://auth.test/.well-known/jwks.json");
             b.ConfigureTestServices(services =>
             {
@@ -93,6 +94,15 @@ public sealed class LedgerEnv : IAsyncDisposable
         await using var command = new NpgsqlCommand(sql, connection);
         foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value);
         return (T)(await command.ExecuteScalarAsync())!;
+    }
+
+    public async Task ExecuteAsync(string sql, params (string Name, object Value)[] parameters)
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value);
+        await command.ExecuteNonQueryAsync();
     }
 
     public Task<long> AccountCountAsync() => ScalarAsync<long>("SELECT count(*) FROM accounts");

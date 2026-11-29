@@ -52,6 +52,13 @@ if (string.IsNullOrWhiteSpace(app.Configuration["LEDGER_DB_CONNECTION"]))
     return 2;
 }
 
+// An unexpected error (a database that cannot be reached, say) is the contract's plain problem: nothing about the cause, no exception text.
+app.UseExceptionHandler(errors => errors.Run(async http =>
+{
+    http.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    await Results.Problem(type: "urn:pptrade:problem:internal", title: "Something went wrong", statusCode: StatusCodes.Status500InternalServerError).ExecuteAsync(http);
+}));
+
 app.MapGet("/healthz", () => Results.Ok());
 app.MapGetAccount();
 
