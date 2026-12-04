@@ -83,6 +83,7 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
                 t.HasCheckConstraint("ck_fills_price_positive", "price > 0");
                 t.HasCheckConstraint("ck_fills_notional_not_negative", "notional_micro >= 0");
                 t.HasCheckConstraint("ck_fills_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
+                t.HasCheckConstraint("ck_fills_slippage_range", "slippage_bps BETWEEN 0 AND 9999");
             });
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasColumnName("id");
@@ -93,6 +94,7 @@ public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) :
             e.Property(x => x.Quantity).HasColumnName("quantity");
             e.Property(x => x.Price).HasColumnName("price");
             e.Property(x => x.NotionalMicro).HasColumnName("notional_micro");
+            e.Property(x => x.SlippageBps).HasColumnName("slippage_bps").HasDefaultValue((short)0);
             e.Property(x => x.FilledAt).HasColumnName("filled_at").HasDefaultValueSql("now()");
             e.HasAlternateKey(x => new { x.Id, x.AccountId, x.OrderId }).HasName("ux_fills_entry_target");
             // a fill agrees with its order on account, symbol, side and quantity (the database checks it)
@@ -239,6 +241,8 @@ public sealed class FillRow
     public long Quantity { get; set; }
     public long Price { get; set; }
     public long NotionalMicro { get; set; }
+    /// <summary>The slippage this fill was priced with, in basis points (0 to 9999); the setting can change later, the fill keeps its own.</summary>
+    public short SlippageBps { get; set; }
     public DateTimeOffset FilledAt { get; set; }
 }
 

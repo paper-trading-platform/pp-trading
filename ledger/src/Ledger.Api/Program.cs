@@ -1,6 +1,9 @@
 using Ledger.Api.Features.Accounts.GetAccount;
+using Ledger.Api.Features.Orders.PlaceMarketOrder;
 using Ledger.Api.Infrastructure;
 using Ledger.Api.Infrastructure.Auth;
+using Ledger.Api.Infrastructure.Instruments;
+using Ledger.Api.Infrastructure.Prices;
 using Ledger.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -42,8 +45,20 @@ builder.Services.AddSingleton(sp =>
         Seconds(config["AUTH_JWKS_CACHE_SECONDS"], 300), Seconds(config["AUTH_JWKS_MIN_REFRESH_SECONDS"], 30), TimeSpan.FromSeconds(5), sp.GetRequiredService<ILogger<JwksKeyStore>>());
 });
 builder.Services.AddSingleton<TokenValidator>();
+// The order flow (E6.5): market-data-api for the instrument check, Valkey for the latest price; both read only, both fail closed.
+builder.Services.TryAddSingleton(_ => MarketDataHttp.Create());
+builder.Services.AddSingleton(sp => OrderSettings.TryRead(sp.GetRequiredService<IConfiguration>(), out _) ?? throw new InvalidOperationException("invalid order settings"));
+builder.Services.AddSingleton(sp => new InstrumentCatalog(sp.GetRequiredService<MarketDataHttp>(), sp.GetRequiredService<OrderSettings>().MarketDataUrl, sp.GetRequiredService<OrderSettings>().InstrumentCache, sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton(sp => LatestPrices.FromConnectionString(sp.GetRequiredService<OrderSettings>().RedisConnection));
 builder.Services.AddSingleton<RequireUser>();
 var app = builder.Build();
+
+if (OrderSettings.TryRead(app.Configuration, out var badVariable) is null)
+{
+    // The name only: a value is never printed.
+    Console.Error.WriteLine($"error: {badVariable} is not valid");
+    return 2;
+}
 
 if (string.IsNullOrWhiteSpace(app.Configuration["LEDGER_DB_CONNECTION"]))
 {
@@ -61,6 +76,7 @@ app.UseExceptionHandler(errors => errors.Run(async http =>
 
 app.MapGet("/healthz", () => Results.Ok());
 app.MapGetAccount();
+app.MapPlaceMarketOrder();
 
 app.Run();
 return 0;

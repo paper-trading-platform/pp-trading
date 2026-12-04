@@ -1,4 +1,5 @@
 using Ledger.Api.Domain.Money;
+using Ledger.Api.Infrastructure.Accounts;
 using Ledger.Api.Infrastructure.Auth;
 using Ledger.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -11,7 +12,7 @@ namespace Ledger.Api.Features.Accounts.GetAccount;
 public static class GetAccountEndpoint
 {
     /// <summary>The starting cash: 100,000.000000 USD in micro-USD.</summary>
-    public const long StartingCashMicro = 100_000_000_000;
+    public const long StartingCashMicro = AccountProvisioning.StartingCashMicro;
 
     public static IEndpointRouteBuilder MapGetAccount(this IEndpointRouteBuilder routes)
     {
@@ -30,18 +31,8 @@ public static class GetAccountEndpoint
     {
         var user = RequireUser.UserOf(http);
 
-        // One statement decides who creates the account: the primary key. The deposit entry is written by the same statement and only from
-        // the row this very insert made, so an account never exists without its entry, a second call adds nothing, and parallel first
-        // calls leave exactly one of each.
-        await db.Database.ExecuteSqlAsync($"""
-            WITH created AS (
-                INSERT INTO accounts (id, cash_micro, reserved_micro, version)
-                VALUES ({user}, {StartingCashMicro}, 0, 0)
-                ON CONFLICT (id) DO NOTHING
-                RETURNING id, cash_micro)
-            INSERT INTO ledger_entries (account_id, kind, amount_micro)
-            SELECT id, 'initial_deposit', cash_micro FROM created
-            """, ct);
+        // One statement decides who creates the account (the primary key); the deposit entry comes from the row that insert made.
+        await AccountProvisioning.EnsureAsync(db, user, ct);
 
         // The positions are valued at their cost basis until the portfolio slices (E8) price them: no price is read here.
         var rows = await db.Database.SqlQuery<Row>($"""
