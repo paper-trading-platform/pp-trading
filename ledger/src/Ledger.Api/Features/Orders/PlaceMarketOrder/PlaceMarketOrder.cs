@@ -96,21 +96,23 @@ public static class PlaceMarketOrderEndpoint
         {
             return Reject(422, "no-price", "No usable price", "The price after slippage is not above zero."); // only with a huge slippage setting and a tiny price
         }
-        Money notional;
+        Money notional = default;
+        var tooBig = false;
         try
         {
             notional = Pricing.Notional(executed, request.Quantity, request.Side);
         }
         catch (OverflowException)
         {
-            return request.Side == Side.Buy
-                ? Reject(422, "insufficient-cash", "Not enough cash for this order", "The order is worth more than the account can pay.")
-                : Invalid422("quantity", "is larger than any position");
+            tooBig = true; // the value does not fit a long: a buy can never be paid; a sell is judged below, against the shares owned
         }
+        if (tooBig && request.Side == Side.Buy)
+            return Reject(422, "insufficient-cash", "Not enough cash for this order", "The order is worth more than the account can pay.");
 
         var orderId = Guid.NewGuid();
         var fillId = Guid.NewGuid();
-        var now = clock.GetUtcNow();
+        var utc = clock.GetUtcNow();
+        var now = new DateTimeOffset(utc.Ticks - utc.Ticks % TimeSpan.TicksPerSecond, TimeSpan.Zero); // whole seconds, so the stored time and the one in the answer are the same
         long removedCost = 0;
         var buy = request.Side == Side.Buy;
         var side = buy ? "buy" : "sell";
@@ -133,6 +135,7 @@ public static class PlaceMarketOrderEndpoint
             var freeShares = position is null ? 0 : position.Quantity - position.Committed;
             if (position is null || qty > freeShares)
                 return Reject(422, "insufficient-position", "Not enough shares for this order", $"The order sells {request.Quantity} of {request.Symbol}; {Quantity.FromUnits(Math.Max(freeShares, 0))} is available.");
+            if (tooBig) return Invalid422("quantity", "is worth more than 9 trillion USD");
             if (micro == 0) return Reject(400, "validation", "The request is not valid", "The order is worth less than 0.000001 USD.");
             // the average cost of the shares sold, rounded UP so the realized profit is never overstated; selling everything removes exactly the whole cost basis
             removedCost = qty == position.Quantity ? position.CostBasis : (long)(((Int128)position.CostBasis * qty + position.Quantity - 1) / position.Quantity);

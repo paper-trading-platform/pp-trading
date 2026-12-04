@@ -673,6 +673,95 @@ public class MarketOrderTests(PostgresFixture pg, ValkeyFixture valkey)
         Assert.Equal(reply.Body.GetProperty("fill").GetProperty("notional").GetString(), first["notional"]!.GetValue<string>());
     }
 
+
+    // ---------------------------------------------------------------- found by the fresh-context review
+
+    [Fact]
+    public async Task A_finished_order_is_still_replayed_when_market_data_is_down_or_the_instrument_was_disabled_since()
+    {
+        await using var env = await NewAsync();
+        await env.SetPriceAsync("100.00000000");
+        var key = OrderEnv.NewKey();
+        var first = await env.BuyAsync(env.Alice, "1.00000000", key);
+        Assert.Equal(201, first.Status);
+        env.Ledger.Time.Advance(TimeSpan.FromMinutes(5)); // past the cached instrument
+
+        env.MarketData.Set(env.Symbol, "disabled");
+        var disabled = await env.BuyAsync(env.Alice, "1.00000000", key);
+        Assert.Equal(200, disabled.Status);
+        Assert.Equal("true", disabled.Headers.GetValues("Idempotent-Replayed").Single());
+
+        env.Ledger.Time.Advance(TimeSpan.FromMinutes(5));
+        env.MarketData.Down = true;
+        var down = await env.BuyAsync(env.Alice, "1.00000000", key);
+        Assert.Equal(200, down.Status);
+        Assert.Equal(first.Body.GetProperty("id").GetString(), down.Body.GetProperty("id").GetString());
+        Assert.Equal(1, await env.CountAsync("orders"));
+    }
+
+    [Fact]
+    public async Task A_value_beyond_the_long_range_is_an_insufficient_cash_for_a_buy_and_insufficient_position_for_a_sell()
+    {
+        await using var env = await NewAsync();
+        await env.SetPriceAsync("90000000000.00000000");
+        var buy = await env.BuyAsync(env.Alice, "90000000000.00000000");
+        Assert.Equal(422, buy.Status);
+        Assert.Equal("urn:pptrade:problem:insufficient-cash", Problem(buy));
+        var sell = await env.SellAsync(env.Alice, "90000000000.00000000");
+        Assert.Equal(422, sell.Status);
+        Assert.Equal("urn:pptrade:problem:insufficient-position", Problem(sell));
+        Assert.Equal(0, await env.CountAsync("orders"));
+        Assert.Equal(0, await env.CountAsync("idempotency_keys"));
+    }
+
+    [Fact]
+    public async Task The_times_in_the_answer_are_the_stored_times()
+    {
+        await using var env = await NewAsync();
+        await env.SetPriceAsync("100.00000000");
+        env.Ledger.Time.Advance(TimeSpan.FromTicks(1_234_567)); // a fraction of a second
+        var reply = await env.BuyAsync(env.Alice, "1.00000000");
+        Assert.Equal(201, reply.Status);
+        var stored = await env.Ledger.ScalarAsync<string>("""SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM orders""");
+        Assert.Equal(reply.Body.GetProperty("createdAt").GetString()!.Replace("Z", ".000000Z"), stored);
+        var filled = await env.Ledger.ScalarAsync<string>("""SELECT to_char(filled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM fills""");
+        Assert.Equal(reply.Body.GetProperty("fill").GetProperty("filledAt").GetString()!.Replace("Z", ".000000Z"), filled);
+    }
+
+    [Fact]
+    public async Task Selling_a_position_in_pieces_removes_exactly_its_cost_basis_in_total()
+    {
+        await using var env = await NewAsync("0");
+        await env.SetPriceAsync("3.33333333");
+        Assert.Equal(201, (await env.BuyAsync(env.Alice, "7.00000000")).Status);
+        var (_, basis, _) = await env.PositionAsync(env.Alice);
+        var removed = 0L;
+        for (var i = 0; i < 7; i++)
+        {
+            var (_, before, _) = await env.PositionAsync(env.Alice);
+            Assert.Equal(201, (await env.SellAsync(env.Alice, "1.00000000")).Status);
+            var (q, after, _) = await env.PositionAsync(env.Alice);
+            removed += before - after;
+            Assert.True(after >= 0);
+            Assert.True(q > 0 || after == 0);
+        }
+        Assert.Equal(basis, removed);
+        Assert.Equal((0L, 0L), ((await env.PositionAsync(env.Alice)).Quantity, (await env.PositionAsync(env.Alice)).Cost));
+        await AssertInvariantsAsync(env);
+    }
+
+    [Fact]
+    public async Task Parallel_orders_of_different_accounts_do_not_wait_for_each_other()
+    {
+        await using var env = await NewAsync();
+        await env.SetPriceAsync("100.00000000");
+        var users = Enumerable.Range(0, 12).Select(_ => Guid.NewGuid()).ToArray();
+        var replies = await Task.WhenAll(users.SelectMany(u => new[] { env.BuyAsync(u, "1.00000000"), env.BuyAsync(u, "2.00000000") }));
+        Assert.All(replies, r => Assert.Equal(201, r.Status));
+        Assert.Equal(24, await env.CountAsync("orders"));
+        await AssertInvariantsAsync(env);
+    }
+
     // ---------------------------------------------------------------- invariants over a mixed run
 
     [Fact]
