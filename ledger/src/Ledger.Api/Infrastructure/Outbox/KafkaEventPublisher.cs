@@ -18,6 +18,8 @@ public sealed class KafkaEventPublisher(IProducer<string, string> producer) : IE
         EnableIdempotence = true,
         MessageTimeoutMs = 10_000,
         SocketTimeoutMs = 10_000,
+        LingerMs = 0,
+        AllowAutoCreateTopics = false, // the kafka-init job creates the topic with its 3 partitions
         ClientId = "ledger-outbox-relay",
     };
 

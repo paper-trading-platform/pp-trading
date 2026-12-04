@@ -297,6 +297,7 @@ public class RelayTests(PostgresFixture pg)
     [InlineData("LEDGER_RELAY_BATCH", "abc")]
     [InlineData("LEDGER_RELAY_BATCH", "-5")]
     [InlineData("LEDGER_RELAY_POLL_MS", "0")]
+    [InlineData("LEDGER_RELAY_POLL_MS", "9")]
     [InlineData("LEDGER_RELAY_POLL_MS", "60001")]
     [InlineData("LEDGER_RELAY_POLL_MS", "1.5")]
     [InlineData("LEDGER_RELAY_ENABLED", "maybe")]

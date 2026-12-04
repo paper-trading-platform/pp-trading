@@ -20,11 +20,12 @@ public sealed class OutboxRelayLoop(string connectionString, IEventPublisher pub
     public async Task RunAsync(CancellationToken ct)
     {
         var relay = new OutboxRelay(connectionString, publisher, options, logger);
+        var outer = options.BackoffStart;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                await using var guard = new NpgsqlConnection(connectionString);
+                await using var guard = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString); // closing it really ends the session, so the lock goes with it
                 await guard.OpenAsync(ct);
                 if (!await TryLockAsync(guard, ct))
                 {
@@ -40,8 +41,9 @@ public sealed class OutboxRelayLoop(string connectionString, IEventPublisher pub
             }
             catch (Exception e)
             {
-                logger.LogWarning("outbox relay lost its database connection ({ErrorType}); trying again", e.GetType().Name);
-                try { await Task.Delay(options.BackoffStart, ct); } catch (OperationCanceledException) { return; }
+                logger.LogWarning("outbox relay stopped its round ({ErrorType}); trying again", e.GetType().Name);
+                try { await Task.Delay(outer, ct); } catch (OperationCanceledException) { return; }
+                outer = Next(outer);
             }
         }
     }
@@ -53,6 +55,11 @@ public sealed class OutboxRelayLoop(string connectionString, IEventPublisher pub
         while (!ct.IsCancellationRequested)
         {
             await StillHoldsLockAsync(guard, ct); // a dead guard connection means the lock is gone: leave, and compete again
+            if (DateTime.UtcNow - lastReport > TimeSpan.FromMinutes(1))
+            {
+                lastReport = DateTime.UtcNow;
+                await ReportLagAsync(guard, ct); // also while failing or halted: that is when it matters
+            }
             RoundResult round;
             try
             {
@@ -73,7 +80,15 @@ public sealed class OutboxRelayLoop(string connectionString, IEventPublisher pub
             if (round.Halted)
             {
                 _halted = true;
-                await Task.Delay(Timeout.Infinite, ct); // keeps the lock; the standby would only halt on the same row
+                while (!ct.IsCancellationRequested) // keeps the lock and keeps reporting; the standby would only halt on the same row
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                    if (DateTime.UtcNow - lastReport > TimeSpan.FromMinutes(1))
+                    {
+                        lastReport = DateTime.UtcNow;
+                        await ReportLagAsync(guard, ct);
+                    }
+                }
                 return;
             }
             if (round.Failed)
@@ -83,11 +98,6 @@ public sealed class OutboxRelayLoop(string connectionString, IEventPublisher pub
                 continue;
             }
             backoff = options.BackoffStart;
-            if (DateTime.UtcNow - lastReport > TimeSpan.FromMinutes(1))
-            {
-                lastReport = DateTime.UtcNow;
-                await ReportLagAsync(guard, ct);
-            }
             if (round.Published == 0) await Task.Delay(options.Poll, ct);
         }
     }

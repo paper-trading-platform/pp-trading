@@ -7,7 +7,7 @@ public sealed record RelayOptions(int Batch, TimeSpan Poll, TimeSpan BackoffStar
 
 /// <summary>
 /// The relay's settings from the environment (E6.6): `LEDGER_KAFKA_BOOTSTRAP_SERVERS` (unset: the relay is off), `LEDGER_RELAY_ENABLED` (true or false),
-/// `LEDGER_RELAY_POLL_MS` (1 to 60000, default 200) and `LEDGER_RELAY_BATCH` (1 to 1000, default 100). A bad value stops the service at start; the error
+/// `LEDGER_RELAY_POLL_MS` (10 to 60000, default 200) and `LEDGER_RELAY_BATCH` (1 to 1000, default 100). A bad value stops the service at start; the error
 /// names the variable and never its value.
 /// </summary>
 public sealed partial record RelaySettings(bool Enabled, string BootstrapServers, RelayOptions Options)
@@ -20,12 +20,15 @@ public sealed partial record RelaySettings(bool Enabled, string BootstrapServers
         badVariable = null;
         var poll = 200;
         var batch = 100;
-        if (!ReadInt(config, "LEDGER_RELAY_POLL_MS", 1, 60_000, ref poll) || !ReadInt(config, "LEDGER_RELAY_BATCH", 1, 1000, ref batch))
+        if (!ReadInt(config, "LEDGER_RELAY_POLL_MS", 10, 60_000, ref poll) || !ReadInt(config, "LEDGER_RELAY_BATCH", 1, 1000, ref batch))
         {
-            badVariable = config["LEDGER_RELAY_POLL_MS"] is { Length: > 0 } p && !(Digits().IsMatch(p) && int.Parse(p) is >= 1 and <= 60_000) ? "LEDGER_RELAY_POLL_MS" : "LEDGER_RELAY_BATCH";
+            var pollOk = true;
+            var probe = 200;
+            pollOk = ReadInt(config, "LEDGER_RELAY_POLL_MS", 10, 60_000, ref probe);
+            badVariable = pollOk ? "LEDGER_RELAY_BATCH" : "LEDGER_RELAY_POLL_MS";
             return null;
         }
-        var servers = config["LEDGER_KAFKA_BOOTSTRAP_SERVERS"];
+        var servers = config["LEDGER_KAFKA_BOOTSTRAP_SERVERS"]?.Trim();
         var enabled = !string.IsNullOrWhiteSpace(servers);
         var flag = config["LEDGER_RELAY_ENABLED"];
         if (!string.IsNullOrWhiteSpace(flag))
