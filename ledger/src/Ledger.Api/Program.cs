@@ -3,6 +3,7 @@ using Ledger.Api.Features.Orders.PlaceMarketOrder;
 using Ledger.Api.Infrastructure;
 using Ledger.Api.Infrastructure.Auth;
 using Ledger.Api.Infrastructure.Instruments;
+using Ledger.Api.Infrastructure.Outbox;
 using Ledger.Api.Infrastructure.Prices;
 using Ledger.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -45,6 +46,8 @@ builder.Services.AddSingleton(sp =>
         Seconds(config["AUTH_JWKS_CACHE_SECONDS"], 300), Seconds(config["AUTH_JWKS_MIN_REFRESH_SECONDS"], 30), TimeSpan.FromSeconds(5), sp.GetRequiredService<ILogger<JwksKeyStore>>());
 });
 builder.Services.AddSingleton<TokenValidator>();
+// The outbox relay (E6.6) runs in this process when LEDGER_KAFKA_BOOTSTRAP_SERVERS is set; one ledger instance at a time is active (an advisory lock).
+builder.Services.AddHostedService<OutboxRelayService>();
 // The order flow (E6.5): market-data-api for the instrument check, Valkey for the latest price; both read only, both fail closed.
 builder.Services.TryAddSingleton(_ => MarketDataHttp.Create());
 builder.Services.AddSingleton(sp => OrderSettings.TryRead(sp.GetRequiredService<IConfiguration>(), out _) ?? throw new InvalidOperationException("invalid order settings"));
@@ -57,6 +60,12 @@ if (OrderSettings.TryRead(app.Configuration, out var badVariable) is null)
 {
     // The name only: a value is never printed.
     Console.Error.WriteLine($"error: {badVariable} is not valid");
+    return 2;
+}
+
+if (RelaySettings.TryRead(app.Configuration, out var badRelayVariable) is null)
+{
+    Console.Error.WriteLine($"error: {badRelayVariable} is not valid");
     return 2;
 }
 
