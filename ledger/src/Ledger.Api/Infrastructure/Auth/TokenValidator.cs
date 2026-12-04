@@ -9,6 +9,9 @@ namespace Ledger.Api.Infrastructure.Auth;
 /// only by the token's `kid` from the keys auth published: the `kid` is never used for anything else. Any failure, whatever its reason,
 /// is the same null: the reason is never reported and nothing about the token is logged.
 /// </summary>
+/// <summary>Who a token says is calling, and what it may do (the `perms` claim; role names never count).</summary>
+public sealed record Caller(Guid UserId, IReadOnlySet<string> Permissions);
+
 public sealed class TokenValidator
 {
     public const string Issuer = "pptrade-auth";
@@ -27,7 +30,10 @@ public sealed class TokenValidator
     }
 
     /// <summary>The user id of a valid token, or null for anything else.</summary>
-    public async Task<Guid?> ValidateAsync(string? token, CancellationToken ct)
+    public async Task<Guid?> ValidateAsync(string? token, CancellationToken ct) => (await ValidateCallerAsync(token, ct))?.UserId;
+
+    /// <summary>The caller of a valid token: the user id and the permissions of its `perms` claim (ADR-016), or null for anything else.</summary>
+    public async Task<Caller?> ValidateCallerAsync(string? token, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(token) || token.Length > MaxTokenLength) return null;
         try
@@ -60,7 +66,8 @@ public sealed class TokenValidator
             if (!result.IsValid || result.SecurityToken is not JsonWebToken jwt) return null;
             if (!jwt.TryGetPayloadValue<long>("exp", out _)) return null;
             if (!jwt.TryGetPayloadValue<string>("sub", out var sub) || !Guid.TryParseExact(sub, "D", out var userId) || userId == Guid.Empty) return null;
-            return userId;
+            var perms = jwt.Claims.Where(c => c.Type == "perms").Select(c => c.Value).ToHashSet(StringComparer.Ordinal);
+            return new Caller(userId, perms);
         }
         catch (Exception)
         {

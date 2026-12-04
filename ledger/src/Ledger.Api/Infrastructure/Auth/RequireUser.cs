@@ -7,19 +7,27 @@ namespace Ledger.Api.Infrastructure.Auth;
 public sealed class RequireUser(TokenValidator validator) : IEndpointFilter
 {
     private const string Key = "pp.user";
+    private const string PermissionsKey = "pp.perms";
 
     public static Guid UserOf(HttpContext http) => (Guid)http.Items[Key]!;
+
+    /// <summary>Whether the token carries this permission in its `perms` claim (ADR-016: permissions, never role names).</summary>
+    public static bool HasPermission(HttpContext http, string permission) => http.Items[PermissionsKey] is IReadOnlySet<string> perms && perms.Contains(permission);
+
+    /// <summary>The contract's 403 for a valid token that lacks the permission.</summary>
+    public static IResult Forbidden() => Results.Problem(type: "urn:pptrade:problem:forbidden", title: "You are not allowed to do this", statusCode: StatusCodes.Status403Forbidden);
 
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
-        var userId = await validator.ValidateAsync(BearerToken(http.Request.Headers.Authorization), http.RequestAborted);
-        if (userId is null)
+        var caller = await validator.ValidateCallerAsync(BearerToken(http.Request.Headers.Authorization), http.RequestAborted);
+        if (caller is null)
         {
             http.Response.Headers.WWWAuthenticate = "Bearer";
             return Results.Problem(type: "urn:pptrade:problem:unauthorized", title: "Sign in required", statusCode: StatusCodes.Status401Unauthorized);
         }
-        http.Items[Key] = userId.Value;
+        http.Items[Key] = caller.UserId;
+        http.Items[PermissionsKey] = caller.Permissions;
         return await next(context);
     }
 

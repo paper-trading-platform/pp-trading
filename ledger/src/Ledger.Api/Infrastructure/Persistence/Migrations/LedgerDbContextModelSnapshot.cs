@@ -101,6 +101,12 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("side");
 
+                    b.Property<short>("SlippageBps")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0)
+                        .HasColumnName("slippage_bps");
+
                     b.Property<string>("Symbol")
                         .IsRequired()
                         .HasColumnType("text")
@@ -128,6 +134,8 @@ namespace Ledger.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_fills_quantity_positive", "quantity > 0");
 
                             t.HasCheckConstraint("ck_fills_side", "side IN ('buy','sell')");
+
+                            t.HasCheckConstraint("ck_fills_slippage_range", "slippage_bps BETWEEN 0 AND 9999");
 
                             t.HasCheckConstraint("ck_fills_symbol_length", "char_length(symbol) BETWEEN 1 AND 32");
                         });

@@ -49,7 +49,7 @@ public sealed class LedgerEnv : IAsyncDisposable
     public Guid Alice { get; } = Guid.NewGuid();
     public Guid Bob { get; } = Guid.NewGuid();
 
-    public static async Task<LedgerEnv> CreateAsync(PostgresFixture pg, bool publishKey = true, bool brokenDatabase = false)
+    public static async Task<LedgerEnv> CreateAsync(PostgresFixture pg, bool publishKey = true, bool brokenDatabase = false, Action<LedgerEnv, Microsoft.AspNetCore.Hosting.IWebHostBuilder>? configure = null)
     {
         var env = new LedgerEnv();
         if (publishKey) env.Jwks.Keys.Add(env.Key.Jwk());
@@ -60,6 +60,7 @@ public sealed class LedgerEnv : IAsyncDisposable
             // a database that cannot be reached: the service must answer with the contract's problem, not an empty 500
             b.UseSetting("LEDGER_DB_CONNECTION", brokenDatabase ? "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=2" : env.ConnectionString);
             b.UseSetting("AUTH_JWKS_URL", "http://auth.test/.well-known/jwks.json");
+            configure?.Invoke(env, b);
             b.ConfigureTestServices(services =>
             {
                 services.AddSingleton<TimeProvider>(env.Time);
