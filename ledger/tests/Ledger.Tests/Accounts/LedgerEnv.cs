@@ -106,6 +106,17 @@ public sealed class LedgerEnv : IAsyncDisposable
         await command.ExecuteNonQueryAsync();
     }
 
+    public async Task WaitForAsync(Func<Task<bool>> condition, int seconds = 60)
+    {
+        var end = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < end)
+        {
+            if (await condition()) return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("the condition was not met in time");
+    }
+
     public Task<long> AccountCountAsync() => ScalarAsync<long>("SELECT count(*) FROM accounts");
 
     public async ValueTask DisposeAsync()
