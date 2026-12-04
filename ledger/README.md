@@ -23,3 +23,29 @@ EF Core migrations in `src/Ledger.Api/Infrastructure/Persistence/Migrations`. Ap
 - **The body hash** (`RequestHasher.Hash(operation, body)`) is the SHA-256 of the operation (`POST /orders`) and the body in canonical form (properties sorted at every level, no whitespace), so the same content in another order or layout is the same request.
 - **The header** (`IdempotencyHeader`): exactly one `Idempotency-Key`, 8 to 128 characters of `A-Za-z0-9_-`, else a 400.
 - A fresh answer and a replay are the same text: the stored JSON is read back as the database keeps it.
+
+## Market orders (E6.5)
+`POST /orders` with `{"type":"market","symbol","side","quantity"}` (contract: `contracts/openapi/ledger.yaml`, `placeOrder`). It needs the `orders:write` permission in the token's `perms` claim (a valid token without it is a 403; role names never count) and an `Idempotency-Key` (E6.4). The body is strict: exactly those four fields, quantity a string with 8 decimals and above zero, at most 4096 bytes; a `limit` body is a 400 until E6.8.
+
+**The flow**, in order: (1) permission, header and body are checked before anything is touched; (2) the caller's account is created if it does not exist (the same statement as `GET /account`; the key row has a foreign key to it, so it comes first and stays even if the order is then refused); (3) the idempotency gate opens its transaction; (4) **inside it, before any lock on the account**, market-data-api is asked about the symbol and Valkey for the latest price (so a retry of a finished order is still a replay, whatever those say now, and a slow answer never holds up the account's other orders); (5) the account row is locked with `FOR NO KEY UPDATE` and only then are the cash (buy: `cash - reserved >= notional`) or the free shares (sell: `quantity - committed_quantity >= order quantity`, the position row locked too) checked; (6) the order (inserted as `filled`, version 2), the fill, one ledger entry, the cash, the position and one `OrderFilled` outbox row are written; (7) the answer is stored with the key and the transaction commits: **201** with `Location: /orders/{id}`, and a retry gets the stored body as a **200** with `Idempotent-Replayed: true`.
+
+- **Rounding (ADR-010):** the execution price is the latest price with slippage (a buy rounds up, a sell down), the notional is price x quantity (a buy rounds up, a sell down), each rounded once. A sell worth less than 0.000001 USD is a 400 (a ledger entry cannot be zero). On a partial sell the **cost removed** is the average cost of the shares sold, rounded **up** (realized profit is never overstated); selling the whole position removes exactly its whole cost basis.
+- **The guard is provisional** (E6.12 tests it and records the decision in an ADR): orders of one account queue on the account row with `FOR NO KEY UPDATE`. It must not be `FOR UPDATE`: the key row inserted by the gate holds a `KEY SHARE` lock on the account (its foreign key), and two requests that both hold one and then ask for `UPDATE` deadlock (found by the 30-parallel-orders test).
+- **Nothing is written on a refusal.** Every 422 (`insufficient-cash`, `insufficient-position`, `unknown-symbol`, `instrument-disabled`, `no-price`) rolls the transaction back and stores no key, so the same key can be used again. The `rejected` status and the `OrderRejected` event are not used.
+- **The event:** the outbox row (topic `order-events`, key = account id) holds an `OrderFilled` envelope exactly as `order-events.v1.schema.json` says; its `sequence` is the outbox row's own id (taken with `nextval` first, so the payload is written once and never updated) and its `eventId` is a new GUID. A market order has no `OrderOpened`. Nothing is published to Kafka here (E6.6 relays the rows).
+- **Fills keep their slippage:** `fills.slippage_bps` (migration `AddFillSlippage`, 0 to 9999) holds the slippage each fill was priced with, because the setting can change later and `Fill.slippageBps` is required by the contract.
+- **Settings (environment only, never logged):** `LEDGER_SLIPPAGE_BPS` (integer 0 to 9999, default 5; anything else stops the service at start and the error names the variable only), `LEDGER_INSTRUMENT_CACHE_SECONDS` (default 60), `MARKET_DATA_API_URL` (default `http://market-data-api:8080`), `LEDGER_REDIS_CONNECTION` (a StackExchange.Redis configuration string, default `valkey:6379`; database 0, no key prefix).
+- **What each outage answers:**
+
+| What is wrong | Answer | Stored? |
+|---|---|---|
+| unknown symbol (market-data-api 404; cached 10 s) | 422 `unknown-symbol` | nothing |
+| instrument `disabled` | 422 `instrument-disabled` | nothing |
+| no `price:latest:<SYMBOL>` key, or a price that is not a positive Price8 string | 422 `no-price` | nothing |
+| market-data-api down, slow (2 s limit), a 5xx, or an unreadable answer | 500 `internal` (no detail; never cached) | nothing |
+| Valkey unreachable | 500 `internal` (no detail) | nothing |
+| the database fails after any write step | 500 `internal` | nothing (one transaction) |
+
+- **Valkey is only read** (`HGET price:latest:<SYMBOL> price`, ADR-008), never written. There is no staleness check: the replay clock makes wall-clock age meaningless (ADR-017), so the price is the latest the hash holds.
+- **Tests:** `make test` now also needs Docker for a Valkey container (`valkey/valkey:8.0.2-alpine`, the compose image) next to PostgreSQL. New packages: `StackExchange.Redis` 3.5.0 (MIT) in the service, `Testcontainers` 4.17.0 (MIT) in the tests.
+- **Not built yet:** the Dockerfile, the compose service and the gateway route (a deploy WP), `GET /orders` (E6.7), limit orders (E6.8).
