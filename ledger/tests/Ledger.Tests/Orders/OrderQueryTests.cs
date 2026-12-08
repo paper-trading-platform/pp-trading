@@ -317,6 +317,20 @@ public class OrderQueryTests(PostgresFixture pg, ValkeyFixture valkey)
     }
 
     [Fact]
+    public async Task A_page_edge_inside_one_second_neither_skips_nor_repeats()
+    {
+        await using var env = await NewAsync();
+        await SeedAccountAsync(env, env.Alice);
+        var rows = new List<(DateTimeOffset, Guid)>();
+        for (var i = 0; i < 5; i++) rows.Add((T0, await SeedOrderAsync(env, env.Alice, T0))); // five orders with the very same created_at
+
+        var pages = await WalkAsync(env, env.Alice, "?limit=2");
+
+        Assert.Equal(new[] { 2, 2, 1 }, pages.Select(p => p.Count));
+        Assert.Equal(Expected(rows), pages.SelectMany(p => p).ToList());
+    }
+
+    [Fact]
     public async Task An_exact_last_page_ends_with_a_null_cursor_and_an_empty_account_lists_nothing()
     {
         await using var env = await NewAsync();
