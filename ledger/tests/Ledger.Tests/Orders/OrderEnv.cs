@@ -78,7 +78,7 @@ public sealed class OrderEnv : IAsyncDisposable
     public string Redis { get; private set; } = "";
     private ConnectionMultiplexer? _redis;
 
-    public static async Task<OrderEnv> CreateAsync(PostgresFixture pg, ValkeyFixture valkey, string? slippage = null, string? redisOverride = null, string? cacheSeconds = null, string? kafka = null)
+    public static async Task<OrderEnv> CreateAsync(PostgresFixture pg, ValkeyFixture valkey, string? slippage = null, string? redisOverride = null, string? cacheSeconds = null, string? kafka = null, string? aspNetCoreLogLevel = null)
     {
         var env = new OrderEnv { Redis = redisOverride ?? valkey.Connection };
         env.Ledger = await LedgerEnv.CreateAsync(pg, configure: (_, b) =>
@@ -87,6 +87,7 @@ public sealed class OrderEnv : IAsyncDisposable
             b.UseSetting("LEDGER_REDIS_CONNECTION", env.Redis);
             if (slippage is not null) b.UseSetting("LEDGER_SLIPPAGE_BPS", slippage);
             if (cacheSeconds is not null) b.UseSetting("LEDGER_INSTRUMENT_CACHE_SECONDS", cacheSeconds);
+            if (aspNetCoreLogLevel is not null) b.UseSetting("Logging:LogLevel:Microsoft.AspNetCore", aspNetCoreLogLevel);
             if (kafka is not null)
             {
                 b.UseSetting("LEDGER_KAFKA_BOOTSTRAP_SERVERS", kafka);

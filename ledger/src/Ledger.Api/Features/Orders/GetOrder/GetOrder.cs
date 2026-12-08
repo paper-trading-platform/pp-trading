@@ -18,7 +18,7 @@ public static class GetOrderEndpoint
     private static async Task<IResult> HandleAsync(HttpContext http, string id, LedgerDbContext db, CancellationToken ct)
     {
         var user = RequireUser.UserOf(http);
-        if (!Guid.TryParseExact(id, "D", out var orderId)) return NotFound();
+        if (id.Length != 36 || !Guid.TryParseExact(id, "D", out var orderId)) return NotFound(); // one spelling: no spaces around it
 
         var rows = await db.Database.SqlQueryRaw<OrderRow>(
             $"SELECT {OrderJson.Columns} FROM {OrderJson.From} WHERE o.id = @id AND o.account_id = @user",

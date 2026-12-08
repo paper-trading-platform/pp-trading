@@ -217,6 +217,7 @@ public class OrderQueryTests(PostgresFixture pg, ValkeyFixture valkey)
         Assert.Equal(WithoutTrace(missing.Raw), WithoutTrace(malformed.Raw));
         Assert.Equal(WithoutTrace(missing.Raw), WithoutTrace(upper.Raw));
         Assert.Equal(200, (await GetAsync(env, env.Alice, aliceOrder)).Status); // and it does exist, for its owner
+        Assert.Equal(404, (await GetAsync(env, env.Alice, "%20" + aliceOrder)).Status); // one spelling only
     }
 
     [Fact]
@@ -268,6 +269,8 @@ public class OrderQueryTests(PostgresFixture pg, ValkeyFixture valkey)
             Assert.All(reply.Body.GetProperty("items").EnumerateArray(), i => Assert.Contains(i.GetProperty("id").GetString()!, aliceIds));
             foreach (var (_, b) in bob) Assert.DoesNotContain(b.ToString("D"), reply.Raw);
         }
+        var filtered = await ListAsync(env, env.Alice, "?status=filled&limit=100&cursor=" + Uri.EscapeDataString(Cursor(T0.AddYears(50), Guid.Empty)));
+        Assert.Equal(Expected(alice), filtered.Body.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetString()!).ToList());
         var future = await ListAsync(env, env.Alice, "?cursor=" + Uri.EscapeDataString(Cursor(T0.AddYears(50), Guid.Empty)));
         Assert.Equal(5, future.Body.GetProperty("items").GetArrayLength());
     }
@@ -396,6 +399,12 @@ public class OrderQueryTests(PostgresFixture pg, ValkeyFixture valkey)
     [InlineData("?cursor=djE6MTIzOm5vdC1hLXV1aWQ", "cursor")] // "v1:123:not-a-uuid"
     [InlineData("?cursor=djE6LTE6MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAw", "cursor")] // "v1:-1:<uuid>"
     [InlineData("?cursor=a&cursor=b", "cursor")]
+    [InlineData("?cursor=a", "cursor")]
+    [InlineData("?cursor=AB", "cursor")]
+    [InlineData("?cursor=abc", "cursor")] // not UTF-8
+    [InlineData("?cursor=djE6OTk5OTk5OTk5OTk5OTk5OTk5OTowMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA", "cursor")] // "v1:9999999999999999999:<uuid>", past long
+    [InlineData("?cursor=djE6MDowMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA=", "cursor")] // padded
+    [InlineData("?cursor=djE6MDowMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDAK", "cursor")] // a trailing newline
     public async Task A_bad_parameter_is_a_400_naming_it(string query, string field)
     {
         await using var env = await NewAsync();
@@ -464,9 +473,9 @@ public class OrderQueryTests(PostgresFixture pg, ValkeyFixture valkey)
     }
 
     [Fact]
-    public async Task No_order_id_or_cursor_reaches_the_logs()
+    public async Task No_order_id_or_cursor_reaches_the_logs_even_with_aspnetcore_at_information()
     {
-        await using var env = await NewAsync();
+        await using var env = await OrderEnv.CreateAsync(pg, valkey, aspNetCoreLogLevel: "Information");
         await SeedAccountAsync(env, env.Alice);
         var ids = new List<Guid>();
         for (var i = 0; i < 3; i++) ids.Add(await SeedOrderAsync(env, env.Alice, T0.AddSeconds(i)));
@@ -509,12 +518,12 @@ public class OrderQueryTests(PostgresFixture pg, ValkeyFixture valkey)
             await using (var r = await cmd.ExecuteReaderAsync())
                 while (await r.ReadAsync()) plan.AppendLine(r.GetString(0));
 
-            // always the account's slice of the cursor index, never a scan of the whole table; without a status filter the rows come out of the
-            // index already ordered (no sort). With a status filter AND a cursor the planner may take a bitmap scan of the account's rows and sort
-            // the few that match: bounded by one account's orders, and its own choice (E6.7 Result, deviation).
+            // always the account's slice of the cursor index, never a scan of the whole table; without a cursor, or without a status filter, the
+            // rows come out of the index already ordered (no sort). With a status filter AND a cursor the planner may take a bitmap scan of the
+            // account's rows and sort the few that match: bounded by one account's orders, and its own choice (E6.7 Result, deviation).
             var text = plan.ToString();
             Assert.True(text.Contains("ix_orders_account_cursor") && !text.Contains("Seq Scan on orders"), $"status={status} cursor={cursor}\n{text}");
-            if (!status) Assert.False(text.Contains("Sort"), $"status={status} cursor={cursor}\n{text}");
+            if (!(status && cursor)) Assert.False(text.Contains("Sort"), $"status={status} cursor={cursor}\n{text}");
         }
     }
 }
