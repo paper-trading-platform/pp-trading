@@ -200,22 +200,26 @@ public static class PlaceMarketOrderEndpoint
             },
         }), ct);
 
-        var body = JsonSerializer.Serialize(new
+        // the contract's Order, written by the same code GET /orders/{id} uses (E6.7, D1)
+        var body = OrderJson.Serialize(new OrderRow
         {
-            id = orderId,
-            type = "market",
-            symbol = request.Symbol,
-            side,
-            quantity = request.Quantity.ToString(),
-            limitPrice = (string?)null,
-            status = "filled",
-            reservedCash = (string?)null,
-            reservedQuantity = (string?)null,
-            fill = new { id = fillId, price = executed.ToString(), quantity = request.Quantity.ToString(), notional = notional.ToString(), slippageBps = settings.Slippage.Units, filledAt },
-            rejectReason = (string?)null,
-            orderVersion = 2,
-            createdAt = filledAt,
-            updatedAt = filledAt,
+            Id = orderId,
+            Type = "market",
+            Symbol = request.Symbol,
+            Side = side,
+            Status = "filled",
+            Quantity = qty,
+            LimitPrice = null,
+            Reserved = 0,
+            CreatedAt = now.UtcDateTime,
+            UpdatedAt = now.UtcDateTime,
+            Version = 2,
+            FillId = fillId,
+            FillPrice = price,
+            FillQuantity = qty,
+            FillNotional = micro,
+            FillSlippage = (short)settings.Slippage.Units,
+            FilledAt = now.UtcDateTime,
         });
         return new WorkResult.Commit(StatusCodes.Status201Created, body, orderId);
     }

@@ -1,4 +1,6 @@
 using Ledger.Api.Features.Accounts.GetAccount;
+using Ledger.Api.Features.Orders.GetOrder;
+using Ledger.Api.Features.Orders.ListOrders;
 using Ledger.Api.Features.Orders.PlaceMarketOrder;
 using Ledger.Api.Infrastructure;
 using Ledger.Api.Infrastructure.Auth;
@@ -86,6 +88,8 @@ app.UseExceptionHandler(errors => errors.Run(async http =>
 app.MapGet("/healthz", () => Results.Ok());
 app.MapGetAccount();
 app.MapPlaceMarketOrder();
+app.MapGetOrder();
+app.MapListOrders();
 
 app.Run();
 return 0;
