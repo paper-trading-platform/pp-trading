@@ -62,7 +62,9 @@ public sealed partial class LatestPrices(Func<Task<IConnectionMultiplexer>> conn
         {
             var multiplexer = await Connection().WaitAsync(timeout.Token);
             var db = multiplexer.GetDatabase();
-            values = await Task.WhenAll(asked.Select(s => db.HashGetAsync("price:latest:" + s, "price"))).WaitAsync(timeout.Token);
+            var all = Task.WhenAll(asked.Select(s => db.HashGetAsync("price:latest:" + s, "price")));
+            _ = all.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default); // a fault after a timeout is observed, not left unobserved
+            values = await all.WaitAsync(timeout.Token);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

@@ -12,8 +12,13 @@ namespace Ledger.Tests.Accounts;
 [Collection(OrdersCollection.Name)]
 public class AccountTests(PostgresFixture pg, ValkeyFixture valkey)
 {
-    /// <summary>A ledger with a reachable Valkey that holds no price for BTCUSDT (the tests use random symbols), so BTCUSDT positions count at cost (E8.1).</summary>
-    private Task<LedgerEnv> WithValkeyAsync() => LedgerEnv.CreateAsync(pg, configure: (_, b) => b.UseSetting("LEDGER_REDIS_CONNECTION", valkey.Connection));
+    /// <summary>A ledger with a reachable Valkey that holds no price for BTCUSDT (deleted here, whatever ran before), so BTCUSDT positions count at cost (E8.1).</summary>
+    private async Task<LedgerEnv> WithValkeyAsync()
+    {
+        await using (var redis = await StackExchange.Redis.ConnectionMultiplexer.ConnectAsync(valkey.Connection))
+            await redis.GetDatabase().KeyDeleteAsync("price:latest:BTCUSDT");
+        return await LedgerEnv.CreateAsync(pg, configure: (_, b) => b.UseSetting("LEDGER_REDIS_CONNECTION", valkey.Connection));
+    }
 
     private const long StartingCash = 100_000_000_000; // 100,000.000000 USD in micro-USD
 

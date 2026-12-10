@@ -61,7 +61,7 @@ public static class GetAccountEndpoint
 
         // accounts.cash_micro is the total cash and reserved_micro is the part of it held for open limit buys (reserved <= cash is a database
         // check), so what is free to spend is the difference, and equity counts the reserved part once: free + reserved + positions.
-        var cash = Money.FromUnits(rows[0].Cash - rows[0].Reserved);
+        var cash = Money.FromUnits(rows[0].Cash) - Money.FromUnits(rows[0].Reserved); // checked, through Money
         var reserved = Money.FromUnits(rows[0].Reserved);
         return Results.Json(new
         {

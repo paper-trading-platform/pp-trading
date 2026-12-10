@@ -107,14 +107,14 @@ public sealed class OrderEnv : IAsyncDisposable
         _redis!.GetDatabase().HashSetAsync("price:latest:" + (symbol ?? Symbol), [new("price", price), new("tsUs", tsUs), new("seq", seq)]);
 
     /// <summary>
-    /// Key lookups Valkey has served so far (`keyspace_hits` + `keyspace_misses`): an HGET counts one, found or not, and the test's own HSETs count
-    /// none. Tests in one collection run one at a time, so the difference over a request is the number of keys that request read.
+    /// HGET calls Valkey has served so far (`cmdstat_hget` in `INFO commandstats`). Only HGET counts: not the test's own HSETs and not the client
+    /// library's tiebreaker GETs. Tests in one collection run one at a time, so the difference over a request is the number of prices it read.
     /// </summary>
-    public async Task<long> ValkeyLookupsAsync()
+    public async Task<long> ValkeyHgetsAsync()
     {
-        var info = await _redis!.GetServer(_redis.GetEndPoints()[0]).InfoAsync("stats");
-        var stats = info.SelectMany(g => g).ToDictionary(kv => kv.Key, kv => kv.Value);
-        return long.Parse(stats["keyspace_hits"]) + long.Parse(stats["keyspace_misses"]);
+        var info = await _redis!.GetServer(_redis.GetEndPoints()[0]).InfoAsync("commandstats");
+        var hget = info.SelectMany(g => g).FirstOrDefault(kv => kv.Key == "cmdstat_hget").Value;
+        return hget is null ? 0 : long.Parse(hget.Split(',').First(part => part.StartsWith("calls=", StringComparison.Ordinal))["calls=".Length..]);
     }
 
     public Task SetRawPriceAsync(string value) =>

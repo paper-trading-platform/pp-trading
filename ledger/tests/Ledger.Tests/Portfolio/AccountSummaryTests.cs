@@ -29,16 +29,12 @@ public class AccountSummaryTests(PostgresFixture pg, ValkeyFixture valkey)
         "INSERT INTO positions (account_id, symbol, quantity, committed_quantity, cost_basis_micro, realized_pnl_micro) VALUES (@a, @s, @q, @c, @b, 0)",
         ("a", user), ("s", symbol), ("q", quantity), ("c", committed), ("b", cost));
 
-    /// <summary>
-    /// Valkey key lookups made by one summary request. A first request is sent before counting: the client's first connect also reads its own
-    /// tiebreaker key (`__Booksleeve_TieBreak`), which is not the ledger's read.
-    /// </summary>
-    private static async Task<long> LookupsOfOneSummaryAsync(OrderEnv env, Guid user)
+    /// <summary>The prices (HGETs) one summary request reads from Valkey.</summary>
+    private static async Task<long> PriceReadsOfOneSummaryAsync(OrderEnv env, Guid user)
     {
-        await SummaryAsync(env, user);
-        var before = await env.ValkeyLookupsAsync();
-        await SummaryAsync(env, user);
-        return await env.ValkeyLookupsAsync() - before;
+        var before = await env.ValkeyHgetsAsync();
+        Assert.Equal(200, (await SummaryAsync(env, user)).Status);
+        return await env.ValkeyHgetsAsync() - before;
     }
 
     private static string Field(Reply r, string name) => r.Body.GetProperty(name).GetString()!;
@@ -94,7 +90,7 @@ public class AccountSummaryTests(PostgresFixture pg, ValkeyFixture valkey)
 
         // positions 15.241577 + 100000.000000 = 100015.241577; equity 100000 + 0 + 100015.241577
         AssertNumbers(await SummaryAsync(env, env.Alice), "100000.000000", "0.000000", "100015.241577", "200015.241577");
-        Assert.Equal(2, await LookupsOfOneSummaryAsync(env, env.Alice)); // one read per symbol held, nothing else
+        Assert.Equal(2, await PriceReadsOfOneSummaryAsync(env, env.Alice)); // one read per symbol held, nothing else
     }
 
     // ---------------------------------------------------------------- checks 4 and 5: no usable price means cost
@@ -171,7 +167,7 @@ public class AccountSummaryTests(PostgresFixture pg, ValkeyFixture valkey)
         await env.SetPriceAsync("999.00000000", bobs);
 
         AssertNumbers(await SummaryAsync(env, env.Alice), "100000.000000", "0.000000", "10.000000", "100010.000000"); // her 1 share at 10
-        Assert.Equal(1, await LookupsOfOneSummaryAsync(env, env.Alice)); // only her own symbol is read
+        Assert.Equal(1, await PriceReadsOfOneSummaryAsync(env, env.Alice)); // only her own symbol is read
         AssertNumbers(await SummaryAsync(env, env.Bob), "100000.000000", "0.000000", "1069.000000", "101069.000000"); // 7 x 10 + 1 x 999
     }
 
@@ -220,7 +216,9 @@ public class AccountSummaryTests(PostgresFixture pg, ValkeyFixture valkey)
 
         Assert.All(buys, b => Assert.Equal(201, b.Status));
         AssertNumbers(await SummaryAsync(env, env.Alice), "96000.000000", "0.000000", "4000.000000", "100000.000000");
-        Assert.NotEmpty(seen);
         Assert.All(seen, s => Assert.StartsWith("100000.000000 ", s));
+        // the test means something only if some summaries were taken while the buys were in flight (cash strictly between the two ends)
+        var midRun = seen.Count(s => s is not "100000.000000 cash 100000.000000" and not "100000.000000 cash 96000.000000");
+        Assert.True(midRun > 0, $"no summary was taken during the buys ({seen.Count} taken)");
     }
 }

@@ -77,9 +77,9 @@ EF Core migrations in `src/Ledger.Api/Infrastructure/Persistence/Migrations`. Ap
 `GET /account` values the positions, not only the cash. The contract's `getAccount` and the E6.2 rules above still hold: lazy creation, `cash` is what is free to spend, equity = cash + reservedCash + positionsValue.
 
 - **Each position** is valued like a sale: latest price × quantity, rounded **down** to micro-USD (ADR-010). This is the rule the contract gives the positions list (E8.2), so the two agree. The whole quantity counts, including shares committed to open limit sells.
-- **No price yet** (no `price:latest:<SYMBOL>` key, or a `price` that is not a positive 8-decimal number): the position counts at its cost basis exactly.
+- **No price yet** (no `price:latest:<SYMBOL>` key, or a `price` that is not a positive 8-decimal number within range): the position counts at its cost basis exactly.
 - **One read:** the account and its positions come from one SQL statement, so an order that commits meanwhile is either wholly in the answer or wholly out of it. A test polls during 40 parallel buys and never sees half of one.
 - **Prices** are read after that, one `HGET price:latest:<SYMBOL> price` per symbol held, all sent at once (`LatestPrices.GetManyAsync`, 2-second limit). They are not one atomic snapshot across symbols, because tick-writer writes each key on its own. Sold-out rows (quantity 0) are skipped, and an account that holds nothing makes no Valkey call.
-- **Valkey unreachable** while something is held: the contract's plain 500 `internal`. There is no silent answer at cost. Valkey's address is never in the body or the logs.
+- **Valkey unreachable** while something is held: the contract's plain 500 `internal`. There is no silent answer at cost. Valkey's address is never in the body or the logs. A key Valkey refuses to read (for example one that is not a hash) gives the same 500, as it does for an order. A valid but huge price whose value overflows is also a 500, until the next tick replaces it.
 - **`asOf`** is the time of the request.
 - The valuation is one function, `Features/Portfolio/Valuation`, for E8.2 to reuse.
