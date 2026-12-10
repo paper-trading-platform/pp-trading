@@ -1,13 +1,25 @@
 using System.Text.Json;
 using Json.Schema;
+using Ledger.Tests.Orders;
 using Ledger.Tests.Persistence;
 
 namespace Ledger.Tests.Accounts;
 
-/// <summary>E6.2: the first authenticated call creates the account with 100,000 USD, once, and only for a valid token.</summary>
-[Collection(PostgresCollection.Name)]
-public class AccountTests(PostgresFixture pg)
+/// <summary>
+/// E6.2: the first authenticated call creates the account with 100,000 USD, once, and only for a valid token. In the orders collection since E8.1:
+/// an account with positions reads their prices from Valkey, so those tests need a real one.
+/// </summary>
+[Collection(OrdersCollection.Name)]
+public class AccountTests(PostgresFixture pg, ValkeyFixture valkey)
 {
+    /// <summary>A ledger with a reachable Valkey that holds no price for BTCUSDT (deleted here, whatever ran before), so BTCUSDT positions count at cost (E8.1).</summary>
+    private async Task<LedgerEnv> WithValkeyAsync()
+    {
+        await using (var redis = await StackExchange.Redis.ConnectionMultiplexer.ConnectAsync(valkey.Connection))
+            await redis.GetDatabase().KeyDeleteAsync("price:latest:BTCUSDT");
+        return await LedgerEnv.CreateAsync(pg, configure: (_, b) => b.UseSetting("LEDGER_REDIS_CONNECTION", valkey.Connection));
+    }
+
     private const long StartingCash = 100_000_000_000; // 100,000.000000 USD in micro-USD
 
     private static void AssertValid(JsonSchema schema, JsonElement body)
@@ -197,7 +209,7 @@ public class AccountTests(PostgresFixture pg)
     {
         // contract: cash is free to spend, reservedCash is held for open limit buys, equity = cash + reservedCash + positionsValue.
         // The stored cash_micro is the total (reserved_micro <= cash_micro), so the free cash is the difference.
-        await using var env = await LedgerEnv.CreateAsync(pg);
+        await using var env = await WithValkeyAsync(); // a BTCUSDT position with no price: valued at its cost basis
         await env.GetAccountAsync(env.TokenFor(env.Alice)); // creates the account
         await env.ExecuteAsync("UPDATE accounts SET reserved_micro = 10000000000 WHERE id = @id", ("id", env.Alice)); // 10,000.000000 reserved
         await env.ExecuteAsync("INSERT INTO positions (account_id, symbol, quantity, committed_quantity, cost_basis_micro, realized_pnl_micro) VALUES (@id, 'BTCUSDT', 12345678, 0, 8083692221, 0)", ("id", env.Alice));
@@ -211,7 +223,7 @@ public class AccountTests(PostgresFixture pg)
     [Fact]
     public async Task One_users_positions_never_show_in_another_users_account()
     {
-        await using var env = await LedgerEnv.CreateAsync(pg);
+        await using var env = await WithValkeyAsync(); // a BTCUSDT position with no price: valued at its cost basis
         await env.GetAccountAsync(env.TokenFor(env.Alice));
         await env.GetAccountAsync(env.TokenFor(env.Bob));
         await env.ExecuteAsync("INSERT INTO positions (account_id, symbol, quantity, committed_quantity, cost_basis_micro, realized_pnl_micro) VALUES (@id, 'BTCUSDT', 100000000, 0, 5000000000, 0)", ("id", env.Alice));

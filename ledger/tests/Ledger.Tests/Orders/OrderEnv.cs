@@ -95,7 +95,7 @@ public sealed class OrderEnv : IAsyncDisposable
             }
             b.ConfigureTestServices(s => s.AddSingleton(new MarketDataHttp(new HttpClient(env.MarketData))));
         });
-        env._redis = await ConnectionMultiplexer.ConnectAsync(valkey.Connection);
+        env._redis = await ConnectionMultiplexer.ConnectAsync(valkey.Connection + ",allowAdmin=true"); // admin: INFO, for ValkeyLookupsAsync
         env.MarketData.Set(env.Symbol);
         return env;
     }
@@ -105,6 +105,17 @@ public sealed class OrderEnv : IAsyncDisposable
 
     public Task SetPriceAsync(string price, string? symbol = null, long tsUs = 1_767_362_400_000_000, long seq = 1) =>
         _redis!.GetDatabase().HashSetAsync("price:latest:" + (symbol ?? Symbol), [new("price", price), new("tsUs", tsUs), new("seq", seq)]);
+
+    /// <summary>
+    /// HGET calls Valkey has served so far (`cmdstat_hget` in `INFO commandstats`). Only HGET counts: not the test's own HSETs and not the client
+    /// library's tiebreaker GETs. Tests in one collection run one at a time, so the difference over a request is the number of prices it read.
+    /// </summary>
+    public async Task<long> ValkeyHgetsAsync()
+    {
+        var info = await _redis!.GetServer(_redis.GetEndPoints()[0]).InfoAsync("commandstats");
+        var hget = info.SelectMany(g => g).FirstOrDefault(kv => kv.Key == "cmdstat_hget").Value;
+        return hget is null ? 0 : long.Parse(hget.Split(',').First(part => part.StartsWith("calls=", StringComparison.Ordinal))["calls=".Length..]);
+    }
 
     public Task SetRawPriceAsync(string value) =>
         _redis!.GetDatabase().HashSetAsync("price:latest:" + Symbol, [new("price", value), new("tsUs", 1), new("seq", 1)]);
