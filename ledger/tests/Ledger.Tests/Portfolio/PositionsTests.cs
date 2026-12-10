@@ -100,16 +100,22 @@ public class PositionsTests(PostgresFixture pg, ValkeyFixture valkey)
         await PositionAsync(env, env.Alice, stem + "A", quantity: 300_000_000, cost: 300_000_000);
         await env.SetPriceAsync("123.45678901", stem + "A");
         // B: 0.33333333 that cost 100.000000, price 250.00000001: average 300.000003000…03, up 300.00000301 (down …300);
-        //    value 83.3333325833… rounded down 83.333332 (up …333); P&L 83.333332 - 100 = -16.666668
+        //    value 83.33333250333… rounded down 83.333332 (up …333); P&L 83.333332 - 100 = -16.666668
         await PositionAsync(env, env.Alice, stem + "B", quantity: 33_333_333, cost: 100_000_000);
         await env.SetPriceAsync("250.00000001", stem + "B");
 
+        // E: 500.00000003 that cost 1000.000001, price 2.5: average 2.000000006…, up 2.00000001 (down 2.00000000); value 1250.000000075 rounded
+        //    down 1250.000000 (up …001); P&L 249.999999 (average x quantity would be 1000.000005 rounded down or …006 up: P&L uses the cost basis)
+        await PositionAsync(env, env.Alice, stem + "E", quantity: 50_000_000_003, cost: 1_000_000_001);
+        await env.SetPriceAsync("2.50000000", stem + "E");
+
         var items = await ItemsAsync(env, env.Alice);
-        Assert.Equal(4, items.Count);
+        Assert.Equal(5, items.Count);
         AssertItem(items[0], stem + "A", "3.00000000", "0.00000000", "3.00000000", "100.00000000", "123.45678901", "370.370367", "70.370367");
         AssertItem(items[1], stem + "B", "0.33333333", "0.00000000", "0.33333333", "300.00000301", "250.00000001", "83.333332", "-16.666668");
         AssertItem(items[2], stem + "C", "2.00000000", "0.00000000", "2.00000000", "125.00000000", "100.00000000", "200.000000", "-50.000000");
         AssertItem(items[3], stem + "D", "987.65432109", "0.00000000", "987.65432109", "124.99999887", "125.00000000", "123456.790136", "0.001124");
+        AssertItem(items[4], stem + "E", "500.00000003", "0.00000000", "500.00000003", "2.00000001", "2.50000000", "1250.000000", "249.999999");
     }
 
     // ---------------------------------------------------------------- check 4: after real orders
@@ -161,6 +167,29 @@ public class PositionsTests(PostgresFixture pg, ValkeyFixture valkey)
         await env.SetPriceAsync("100.00000000");
         var items = await ItemsAsync(env, env.Alice);
         AssertItem(Assert.Single(items), env.Symbol, "2.00000000", "1.50000000", "0.50000000", "125.00000000", "100.00000000", "200.000000", "-50.000000");
+    }
+
+    [Fact]
+    public async Task All_shares_committed_leaves_none_available()
+    {
+        await using var env = await OrderEnv.CreateAsync(pg, valkey);
+        await OpenAsync(env, env.Alice);
+        await PositionAsync(env, env.Alice, env.Symbol, quantity: 200_000_000, cost: 250_000_000, committed: 200_000_000);
+        await env.SetPriceAsync("100.00000000");
+        var items = await ItemsAsync(env, env.Alice);
+        AssertItem(Assert.Single(items), env.Symbol, "2.00000000", "2.00000000", "0.00000000", "125.00000000", "100.00000000", "200.000000", "-50.000000");
+    }
+
+    [Fact]
+    public async Task Shares_that_cost_nothing_have_an_average_of_zero()
+    {
+        // the schema allows a cost basis of 0 with shares (cost only has to be 0 without shares): average 0, P&L = the whole value
+        await using var env = await OrderEnv.CreateAsync(pg, valkey);
+        await OpenAsync(env, env.Alice);
+        await PositionAsync(env, env.Alice, env.Symbol, quantity: 100_000_000, cost: 0);
+        await env.SetPriceAsync("3.00000000");
+        var items = await ItemsAsync(env, env.Alice);
+        AssertItem(Assert.Single(items), env.Symbol, "1.00000000", "0.00000000", "1.00000000", "0.00000000", "3.00000000", "3.000000", "3.000000");
     }
 
     // ---------------------------------------------------------------- check 7: zero rows, empty, no account created
@@ -220,16 +249,20 @@ public class PositionsTests(PostgresFixture pg, ValkeyFixture valkey)
         await env.SetPriceAsync("65432.10987654", stem + "A");
         await PositionAsync(env, env.Alice, stem + "B", quantity: 33_333_333, cost: 100_000_000);
         await env.SetPriceAsync("250.00000001", stem + "B");
-        await PositionAsync(env, env.Alice, stem + "C", quantity: 300_000_001, cost: 1_234_567_890); // no price
+        await PositionAsync(env, env.Alice, stem + "C", quantity: 300_000_001, cost: 1_234_567_890); // no price key
+        await PositionAsync(env, env.Alice, stem + "D", quantity: 200_000_000, cost: 7_000_000, committed: 150_000_000); // committed, at 4: 8.000000
+        await env.SetPriceAsync("4.00000000", stem + "D");
+        await PositionAsync(env, env.Alice, stem + "E", quantity: 100_000_000, cost: 11_000_000); // an unusable price: counts at cost 11.000000
+        await env.SetPriceAsync("0.00000000", stem + "E");
 
         var items = await ItemsAsync(env, env.Alice);
-        // the summary counts an unpriced position at cost; the list shows null there, and the cost basis is average x quantity's source, not shown:
-        // the sum uses the stored costs the test inserted
-        var costs = new Dictionary<string, long> { [stem + "A"] = 8_083_692_221, [stem + "B"] = 100_000_000, [stem + "C"] = 1_234_567_890 };
+        // The summary counts a position without a usable price at its cost basis; the list shows null there and does not show the cost basis, so
+        // the sum takes those costs from what the test inserted.
+        var costs = new Dictionary<string, long> { [stem + "A"] = 8_083_692_221, [stem + "B"] = 100_000_000, [stem + "C"] = 1_234_567_890, [stem + "D"] = 7_000_000, [stem + "E"] = 11_000_000 };
         var sum = items.Sum(i => Text(i, "marketValue") is { } v ? Micro(v) : costs[Text(i, "symbol")!]);
         var account = await env.Ledger.GetAccountAsync(env.Ledger.TokenFor(env.Alice));
         Assert.Equal(sum, Micro(account.Body.GetProperty("positionsValue").GetString()!));
-        Assert.Equal(8_078_037_593 + 83_333_332 + 1_234_567_890, sum); // 8078.037593 + 83.333332 + 1234.567890 = 9395.938815
+        Assert.Equal(8_078_037_593 + 83_333_332 + 1_234_567_890 + 8_000_000 + 11_000_000, sum); // 8078.037593 + 83.333332 + 1234.567890 + 8 + 11 = 9414.938815
     }
 
     // ---------------------------------------------------------------- check 10: Valkey unreachable

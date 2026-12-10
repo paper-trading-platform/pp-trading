@@ -34,7 +34,7 @@ public static class GetPositionsEndpoint
         var rows = await db.Database.SqlQuery<Row>($"""
             SELECT symbol AS "Symbol", quantity AS "Quantity", committed_quantity AS "Committed", cost_basis_micro AS "Cost"
             FROM positions WHERE account_id = {user} AND quantity > 0
-            ORDER BY symbol
+            ORDER BY symbol COLLATE "C"
             """).ToListAsync(ct);
 
         var latest = rows.Count == 0 ? new Dictionary<string, Price?>() : await prices.GetManyAsync(rows.Select(r => r.Symbol).ToList(), ct);
@@ -50,7 +50,7 @@ public static class GetPositionsEndpoint
                 quantity = quantity.ToString(),
                 reservedQuantity = Quantity.FromUnits(row.Committed).ToString(),
                 availableQuantity = quantity.Subtract(Quantity.FromUnits(row.Committed)).ToString(),
-                averageCost = Valuation.AverageCost(cost, quantity).ToString(),
+                averageCost = Valuation.AverageCostText(cost, quantity),
                 marketPrice = price?.ToString(),
                 marketValue = value?.ToString(),
                 unrealizedPnl = value is { } v ? (v - cost).ToString() : null,
