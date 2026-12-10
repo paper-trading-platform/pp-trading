@@ -41,17 +41,28 @@ public sealed partial class LatestPrices(Func<Task<IConnectionMultiplexer>> conn
         return await ConnectionMultiplexer.ConnectAsync(options);
     });
 
-    public async Task<Price?> GetAsync(string symbol, CancellationToken ct)
+    public async Task<Price?> GetAsync(string symbol, CancellationToken ct) => (await GetManyAsync([symbol], ct))[symbol];
+
+    /// <summary>
+    /// The latest price of each symbol (E8.1): one HGET per distinct symbol, all sent at once on the one connection (the multiplexer pipelines
+    /// them), under one 2-second limit. The answer has an entry for every symbol asked, null for "no price". The prices are not one atomic
+    /// snapshot across symbols: tick-writer writes each key on its own. Any failure is <see cref="DependencyUnavailableException"/>.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, Price?>> GetManyAsync(IReadOnlyCollection<string> symbols, CancellationToken ct)
     {
-        if (!SymbolPattern().IsMatch(symbol)) return null;
-        string? text;
+        var answer = new Dictionary<string, Price?>(StringComparer.Ordinal);
+        foreach (var symbol in symbols) answer[symbol] = null;
+        var asked = answer.Keys.Where(s => SymbolPattern().IsMatch(s)).ToList();
+        if (asked.Count == 0) return answer;
+
+        RedisValue[] values;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(CallTimeout);
         try
         {
             var multiplexer = await Connection().WaitAsync(timeout.Token);
-            var value = await multiplexer.GetDatabase().HashGetAsync("price:latest:" + symbol, "price").WaitAsync(timeout.Token);
-            text = value.IsNull ? null : (string?)value;
+            var db = multiplexer.GetDatabase();
+            values = await Task.WhenAll(asked.Select(s => db.HashGetAsync("price:latest:" + s, "price"))).WaitAsync(timeout.Token);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -61,6 +72,13 @@ public sealed partial class LatestPrices(Func<Task<IConnectionMultiplexer>> conn
         {
             throw new DependencyUnavailableException("valkey"); // no address, no key, no detail
         }
+        for (var i = 0; i < asked.Count; i++) answer[asked[i]] = Parse(values[i]);
+        return answer;
+    }
+
+    private static Price? Parse(RedisValue value)
+    {
+        var text = value.IsNull ? null : (string?)value;
         if (text is null || !Price8().IsMatch(text)) return null;
         try
         {
