@@ -48,7 +48,7 @@ EF Core migrations in `src/Ledger.Api/Infrastructure/Persistence/Migrations`. Ap
 
 - **Valkey is only read** (`HGET price:latest:<SYMBOL> price`, ADR-008), never written. There is no staleness check: the replay clock makes wall-clock age meaningless (ADR-017), so the price is the latest the hash holds.
 - **Tests:** `make test` now also needs Docker for a Valkey container (`valkey/valkey:8.0.2-alpine`, the compose image) next to PostgreSQL. New packages: `StackExchange.Redis` 3.5.0 (MIT) in the service, `Testcontainers` 4.17.0 (MIT) in the tests.
-- **Not built yet:** the Dockerfile, the compose service and the gateway route (a deploy WP), `GET /orders` (E6.7), limit orders (E6.8).
+- **Not built yet:** the Dockerfile, the compose service and the gateway route (a deploy WP), limit orders (E6.8).
 
 ## Outbox relay (E6.6)
 `Infrastructure/Outbox` publishes the `outbox` rows (written by the order flow in the order's own transaction) to the Kafka topic `order-events`. It runs **inside the ledger process** as a hosted service, and only when `LEDGER_KAFKA_BOOTSTRAP_SERVERS` is set (unset: the service is exactly as before). The topic is created by the compose `kafka-init` job; the relay never creates topics.
@@ -62,3 +62,13 @@ EF Core migrations in `src/Ledger.Api/Infrastructure/Persistence/Migrations`. Ap
 - **Published rows are kept** (`published_at` set; the partial index keeps the relay's query small). Cleaning old rows is a later WP.
 - **Tests:** `make test` now also starts a Kafka container (`apache/kafka:3.9.0`, the compose image) for `KafkaRelayTests`; the broker is paused and resumed in one test (`docker pause`), so the `docker` CLI must be on the path. New packages: `Confluent.Kafka` 2.16.0 (Apache-2.0; librdkafka inside is BSD-2) in the service, `Testcontainers.Kafka` 4.17.0 (MIT) in the tests.
 - **Not built yet:** the Dockerfile and compose service for the ledger (a deploy WP), cleaning published rows, a dead-letter table.
+
+## Order queries (E6.7)
+`GET /orders/{id}` and `GET /orders?status=&limit=&cursor=` (contract: `getOrder`, `listOrders`). Any valid token; **no permission is needed** to read (a token without `orders:write` reads fine). The order body is the contract's `Order`, written by one function (`Features/Orders/OrderJson`) that `POST /orders` uses too, so a 201 body and a later `GET` of the same order are the same JSON.
+
+- **Ownership is in the query, not a check afterwards:** every statement has `account_id = <the token's user>`. Another user's order, an id that does not exist and a path that is not a UUID all get the **same 404** (`not-found`, no detail), so nobody can find out whether someone else's order id exists. A read never creates an account (a user with none gets 404 and an empty list).
+- **The list:** newest first by `(created_at, id)`, `limit` 1 to 100 (default 50), `status` one of `open`, `filled`, `cancelled`, `rejected`. A bad or repeated parameter is a 400 `validation` naming it; unknown parameters are ignored. `nextCursor` is null on the last page.
+- **The cursor** is base64url (no padding) of `v1:<created_at in Unix microseconds>:<order id>` of the last row of the page. It is only a position: the account always comes from the token, so a cursor from another user or a made-up one can only move the caller through their own orders. It does not carry the filter: used with another `status` it just continues from that position. **What a walk guarantees:** no order twice, no loop. An order that commits during a walk with a `created_at` older than the cursor can be missed (its transaction started earlier); clients refresh the first page on order events.
+- **Fields with no column:** `reservedCash` is the order's `reserved_micro` for an open limit buy and null otherwise (the column holds 0 there); `reservedQuantity` is the whole quantity for an open limit sell (orders fill whole) and null otherwise; `rejectReason` is always null (nothing rejects an accepted order yet).
+- **Logs:** no order id or cursor is logged. ASP.NET Core's request lines would carry both, so `Program.cs` holds `Microsoft.AspNetCore.Hosting.Diagnostics` at Warning in code, whatever the configuration says (tested with `Microsoft.AspNetCore` at Information).
+- **Index:** `ix_orders_account_cursor (account_id, created_at DESC, id DESC)` serves every variant (no new index). With a status filter and a cursor, PostgreSQL may read the account's slice of the index as a bitmap and sort the matching rows: bounded by one account's orders.

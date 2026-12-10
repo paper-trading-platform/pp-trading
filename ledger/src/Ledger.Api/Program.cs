@@ -1,4 +1,6 @@
 using Ledger.Api.Features.Accounts.GetAccount;
+using Ledger.Api.Features.Orders.GetOrder;
+using Ledger.Api.Features.Orders.ListOrders;
 using Ledger.Api.Features.Orders.PlaceMarketOrder;
 using Ledger.Api.Infrastructure;
 using Ledger.Api.Infrastructure.Auth;
@@ -33,6 +35,9 @@ if (args.Length > 0 && args[0] == "migrate")
 }
 
 var builder = WebApplication.CreateBuilder(args);
+// ASP.NET Core's request lines ("Request starting GET /orders/<id>?cursor=...") carry order ids and cursors: kept at Warning in code, so a
+// deploy that raises Microsoft.AspNetCore to Information for debugging does not bring them back (E6.7 review).
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 // The connection string is read when the first request needs it (environment only; a password is never printed).
 builder.Services.AddDbContext<LedgerDbContext>((sp, options) => options.UseNpgsql(sp.GetRequiredService<IConfiguration>()["LEDGER_DB_CONNECTION"]));
 // The token check (E6.2): auth's keys come from AUTH_JWKS_URL (the compose network name by default), fetched on first use.
@@ -86,6 +91,8 @@ app.UseExceptionHandler(errors => errors.Run(async http =>
 app.MapGet("/healthz", () => Results.Ok());
 app.MapGetAccount();
 app.MapPlaceMarketOrder();
+app.MapGetOrder();
+app.MapListOrders();
 
 app.Run();
 return 0;
