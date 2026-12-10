@@ -83,3 +83,15 @@ EF Core migrations in `src/Ledger.Api/Infrastructure/Persistence/Migrations`. Ap
 - **Valkey unreachable** while something is held: the contract's plain 500 `internal`. There is no silent answer at cost. Valkey's address is never in the body or the logs. A key Valkey refuses to read (for example one that is not a hash) gives the same 500, as it does for an order. A valid but huge price whose value overflows is also a 500, until the next tick replaces it.
 - **`asOf`** is the time of the request.
 - The valuation is one function, `Features/Portfolio/Valuation`, for E8.2 to reuse.
+
+## Positions (E8.2)
+`GET /positions` (contract: `listPositions`) lists the caller's non-zero positions, sorted by symbol in byte order (`COLLATE "C"`), with no paging. Any valid token works and no permission is needed. Reading never creates an account: a user with none gets `items: []`.
+
+- **`quantity`**, **`reservedQuantity`** and **`availableQuantity`:** `reservedQuantity` is the stored `committed_quantity`, the shares held for open limit sells. `availableQuantity` is quantity minus reserved, which is what a new sell can use.
+- **`averageCost`** is the cost basis divided by the quantity, at price scale 8, rounded **up**. The shown average is never below what was paid, matching how E6.5 takes cost out on sells.
+- **`marketValue`** is the latest price × quantity, rounded **down** (like a sale, ADR-010). It is the same function the account summary uses, and it covers committed shares too.
+- **`unrealizedPnl`** is the market value minus the stored cost basis, so it may be negative. It is not average cost × quantity, which would carry the rounding of the average into the P&L.
+- **No usable price** (no key, or not a positive 8-decimal number within range): `marketPrice`, `marketValue` and `unrealizedPnl` are null. The account summary counts that position at its cost basis instead, so its `positionsValue` equals the sum of the list's `marketValue`, using the cost basis where that is null (tested).
+- **Valkey unreachable** while something is held: the plain 500 `internal`, the same as the summary. A valid but overflowing price is also a 500, and so is an average cost beyond the price range (a huge cost on a tiny quantity). Either one fails the whole list.
+- **One read:** one SQL statement on `positions` (sold-out rows excluded), then one price batch (`LatestPrices.GetManyAsync`).
+- **The contract example's `averageCost`** (`65477.91235346`) doesn't follow from its own numbers. 8083.692221 / 0.12345678 rounded up is `65477.91235929`, which a test checks. Its `marketValue` and `unrealizedPnl` match exactly.
