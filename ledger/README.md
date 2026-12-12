@@ -95,3 +95,18 @@ EF Core migrations in `src/Ledger.Api/Infrastructure/Persistence/Migrations`. Ap
 - **Valkey unreachable** while something is held: the plain 500 `internal`, the same as the summary. A valid but overflowing price is also a 500, and so is an average cost beyond the price range (a huge cost on a tiny quantity). Either one fails the whole list.
 - **One read:** one SQL statement on `positions` (sold-out rows excluded), then one price batch (`LatestPrices.GetManyAsync`).
 - **The contract example's `averageCost`** (`65477.91235346`) doesn't follow from its own numbers. 8083.692221 / 0.12345678 rounded up is `65477.91235929`, which a test checks. Its `marketValue` and `unrealizedPnl` match exactly.
+
+## Realized P&L (E8.3)
+`GET /pnl/realized` (contract: `getRealizedPnl`) answers the caller's realized profit and loss per symbol and in total: `{ total, items: [{ symbol, realized }] }`. Any valid token works and no permission is needed. Reading never creates an account: a user with none, or with no positions, gets `total` `0.000000` and `items: []`.
+
+- **Where the number comes from:** the stored `positions.realized_pnl_micro`. E6.5 adds to it in the same transaction as each sell, so the endpoint is one `SELECT` on `positions` and reads no price. Nothing is recomputed from `fills`.
+- **The average-cost rules (E6.5):**
+  - a buy adds its notional, rounded **up**, to the cost basis;
+  - a sell gets its notional rounded **down** (the proceeds) and removes cost basis × sold / held rounded **up**, or the whole cost basis when everything is sold;
+  - realized P&L grows by proceeds minus removed cost.
+
+  Rounding always goes against the trader (ADR-010), so each partial sell can leave the cost basis less than 1 micro-USD below what the exact average would leave (this can add up over several partial sells). There are no fees in v0.
+- **Which symbols are listed:** every position row, sorted by symbol in byte order (`COLLATE "C"`). That includes symbols only bought (`0.000000`), a break-even sell, and symbols sold out (quantity 0, with their realized value). A later buy of a sold-out symbol reuses the row: its realized P&L carries on, and its cost basis starts again from 0.
+- **`total`** is the checked sum of the items and may be negative.
+- **Checked against a model:** the tests run six sequences of real market orders through `POST /orders`, including partial sells, a removed cost where rounding up matters, a sell-out and buy-again, and 5 bps of slippage. After every order, the endpoint, the stored row and an independent `BigInteger` model in the tests (written from ADR-010, not from this code) must agree with a value worked out by hand.
+- **The identity with E8.1 and E8.2:** the summary's `equity` − 100000.000000 = this `total` + the sum of `GET /positions`' `unrealizedPnl`, to the micro-dollar. It holds because cash − 100000 = Σ proceeds − Σ paid = realized − cost basis left, and unrealized = market value − cost basis left, whatever the slippage; an unpriced position counts at its cost basis in the summary and has no unrealized P&L. The test runs it with no slippage and every position priced.
