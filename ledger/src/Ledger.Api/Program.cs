@@ -2,6 +2,7 @@ using Ledger.Api.Features.Accounts.GetAccount;
 using Ledger.Api.Features.Orders.GetOrder;
 using Ledger.Api.Features.Orders.ListOrders;
 using Ledger.Api.Features.Orders.PlaceMarketOrder;
+using Ledger.Api.Features.Portfolio.GetHistory;
 using Ledger.Api.Features.Portfolio.GetPositions;
 using Ledger.Api.Features.Portfolio.GetRealizedPnl;
 using Ledger.Api.Infrastructure;
@@ -97,6 +98,7 @@ app.MapGetRealizedPnl();
 app.MapPlaceMarketOrder();
 app.MapGetOrder();
 app.MapListOrders();
+app.MapGetHistory();
 
 app.Run();
 return 0;
